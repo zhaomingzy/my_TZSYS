@@ -11,7 +11,7 @@ PRAGMA foreign_keys = ON;
 -- ============================================================
 -- 1. 项目分期台账 (项目主数据表)
 -- ============================================================
-CREATE TABLE project_period (
+CREATE TABLE IF NOT EXISTS project_period (
     project_period_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     project_name        TEXT    NOT NULL,
     period_name         TEXT,
@@ -22,12 +22,12 @@ CREATE TABLE project_period (
     updated_at          DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_project_period_code ON project_period(project_period_code);
+CREATE INDEX IF NOT EXISTS idx_project_period_code ON project_period(project_period_code);
 
 -- ============================================================
 -- 2. 合同主档 (系统主线)
 -- ============================================================
-CREATE TABLE contract_master (
+CREATE TABLE IF NOT EXISTS contract_master (
     contract_id               INTEGER PRIMARY KEY AUTOINCREMENT,
     project_period_id         INTEGER NOT NULL,
     contract_no               TEXT    NOT NULL,
@@ -55,15 +55,15 @@ CREATE TABLE contract_master (
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
-CREATE INDEX idx_contract_master_no ON contract_master(contract_no);
-CREATE INDEX idx_contract_master_name ON contract_master(contract_name);
-CREATE INDEX idx_contract_master_period ON contract_master(project_period_id);
-CREATE INDEX idx_contract_master_cross ON contract_master(is_cross_period);
+CREATE INDEX IF NOT EXISTS idx_contract_master_no ON contract_master(contract_no);
+CREATE INDEX IF NOT EXISTS idx_contract_master_name ON contract_master(contract_name);
+CREATE INDEX IF NOT EXISTS idx_contract_master_period ON contract_master(project_period_id);
+CREATE INDEX IF NOT EXISTS idx_contract_master_cross ON contract_master(is_cross_period);
 
 -- ============================================================
 -- 3. 非跨期合同台账 (业务视图)
 -- ============================================================
-CREATE TABLE contract_non_cross (
+CREATE TABLE IF NOT EXISTS contract_non_cross (
     non_cross_id                      INTEGER PRIMARY KEY AUTOINCREMENT,
     contract_id                       INTEGER NOT NULL UNIQUE,
     project_period_id                 INTEGER NOT NULL,
@@ -79,10 +79,12 @@ CREATE TABLE contract_non_cross (
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_non_cross_period ON contract_non_cross(project_period_id);
+
 -- ============================================================
 -- 4. 跨期合同主档
 -- ============================================================
-CREATE TABLE contract_cross_master (
+CREATE TABLE IF NOT EXISTS contract_cross_master (
     cross_master_id         INTEGER PRIMARY KEY AUTOINCREMENT,
     contract_id             INTEGER NOT NULL,
     project_period_id       INTEGER NOT NULL,
@@ -98,12 +100,13 @@ CREATE TABLE contract_cross_master (
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
-CREATE INDEX idx_cross_master_contract ON contract_cross_master(contract_id);
+CREATE INDEX IF NOT EXISTS idx_cross_master_contract ON contract_cross_master(contract_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cross_master_contract_unique ON contract_cross_master(contract_id);
 
 -- ============================================================
 -- 5. 跨期分摊明细
 -- ============================================================
-CREATE TABLE contract_cross_allocation (
+CREATE TABLE IF NOT EXISTS contract_cross_allocation (
     allocation_id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     cross_master_id                  INTEGER NOT NULL,
     project_period_id                INTEGER NOT NULL,
@@ -122,12 +125,14 @@ CREATE TABLE contract_cross_allocation (
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
-CREATE INDEX idx_allocation_cross ON contract_cross_allocation(cross_master_id);
+CREATE INDEX IF NOT EXISTS idx_allocation_cross ON contract_cross_allocation(cross_master_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_allocation_cross_period_unique
+ON contract_cross_allocation(cross_master_id, project_period_id);
 
 -- ============================================================
 -- 6. 补充合同台账
 -- ============================================================
-CREATE TABLE contract_supplement (
+CREATE TABLE IF NOT EXISTS contract_supplement (
     supplement_id            INTEGER PRIMARY KEY AUTOINCREMENT,
     contract_id              INTEGER NOT NULL,
     project_period_id        INTEGER NOT NULL,
@@ -147,12 +152,12 @@ CREATE TABLE contract_supplement (
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
-CREATE INDEX idx_supplement_contract ON contract_supplement(contract_id);
+CREATE INDEX IF NOT EXISTS idx_supplement_contract ON contract_supplement(contract_id);
 
 -- ============================================================
 -- 7. 变更签证台账
 -- ============================================================
-CREATE TABLE contract_change (
+CREATE TABLE IF NOT EXISTS contract_change (
     change_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     contract_id     INTEGER NOT NULL,
     project_period_id INTEGER NOT NULL,
@@ -170,12 +175,12 @@ CREATE TABLE contract_change (
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
-CREATE INDEX idx_change_contract ON contract_change(contract_id);
+CREATE INDEX IF NOT EXISTS idx_change_contract ON contract_change(contract_id);
 
 -- ============================================================
 -- 8. 结算台账
 -- ============================================================
-CREATE TABLE contract_settlement (
+CREATE TABLE IF NOT EXISTS contract_settlement (
     settlement_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     contract_id         INTEGER NOT NULL,
     project_period_id   INTEGER NOT NULL,
@@ -193,12 +198,12 @@ CREATE TABLE contract_settlement (
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
-CREATE INDEX idx_settlement_contract ON contract_settlement(contract_id);
+CREATE INDEX IF NOT EXISTS idx_settlement_contract ON contract_settlement(contract_id);
 
 -- ============================================================
 -- 9. 产值付款台账 (双口径)
 -- ============================================================
-CREATE TABLE contract_payment (
+CREATE TABLE IF NOT EXISTS contract_payment (
     payment_application_id            INTEGER PRIMARY KEY AUTOINCREMENT,
     contract_id                       INTEGER NOT NULL,
     project_period_id                 INTEGER NOT NULL,
@@ -214,16 +219,20 @@ CREATE TABLE contract_payment (
     remark                            TEXT,
     created_at                        DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at                        DATETIME DEFAULT CURRENT_TIMESTAMP,
+    CHECK (COALESCE(before_payment_confirmed_output_amount, 0) >= 0),
+    CHECK (COALESCE(before_payment_paid_amount, 0) >= 0),
+    CHECK (COALESCE(current_application_amount, 0) >= 0),
+    CHECK (COALESCE(current_confirmed_output_amount, 0) >= 0),
     FOREIGN KEY (contract_id) REFERENCES contract_master(contract_id),
     FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
 );
 
-CREATE INDEX idx_payment_contract ON contract_payment(contract_id);
+CREATE INDEX IF NOT EXISTS idx_payment_contract ON contract_payment(contract_id);
 
 -- ============================================================
 -- 10. 附件表 (统一管理所有文件引用)
 -- ============================================================
-CREATE TABLE attachment (
+CREATE TABLE IF NOT EXISTS attachment (
     attachment_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     file_path       TEXT NOT NULL,
     file_name       TEXT NOT NULL,
@@ -235,24 +244,25 @@ CREATE TABLE attachment (
     description     TEXT
 );
 
-CREATE INDEX idx_attachment_related ON attachment(related_table, related_id);
+CREATE INDEX IF NOT EXISTS idx_attachment_related ON attachment(related_table, related_id);
 
 -- ============================================================
 -- 字典表 (可选，用于枚举值管理)
 -- ============================================================
 CREATE TABLE IF NOT EXISTS dict_config (
     dict_id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    dict_key      TEXT NOT NULL UNIQUE,
+    dict_key      TEXT NOT NULL,
     dict_value    INTEGER NOT NULL,
     dict_label    TEXT NOT NULL,
     dict_group    TEXT,  -- 分组: performance_status, payment_status 等
     sort_order    INTEGER DEFAULT 0,
     is_active     INTEGER DEFAULT 1,
-    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(dict_group, dict_value)
 );
 
 -- 预置字典数据
-INSERT OR IGNORE INTO dict_config (dict_key, dict_value, dict_label, dict_group, sort_order) VALUES
+INSERT INTO dict_config (dict_key, dict_value, dict_label, dict_group, sort_order) VALUES
 ('performance_status', 0, '履行中', 'performance_status', 1),
 ('performance_status', 1, '履约结束', 'performance_status', 2),
 ('performance_status', 2, '违约结束', 'performance_status', 3),
@@ -276,5 +286,10 @@ INSERT OR IGNORE INTO dict_config (dict_key, dict_value, dict_label, dict_group,
 ('data_source', 2, '自动识别', 'data_source', 2),
 ('project_period_status', 1, '在建', 'project_period_status', 1),
 ('project_period_status', 2, '完工', 'project_period_status', 2),
-('project_period_status', 3, '终止', 'project_period_status', 3);
+('project_period_status', 3, '终止', 'project_period_status', 3)
+ON CONFLICT(dict_group, dict_value) DO UPDATE SET
+    dict_key = excluded.dict_key,
+    dict_label = excluded.dict_label,
+    sort_order = excluded.sort_order,
+    is_active = 1;
 

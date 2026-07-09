@@ -1,2 +1,98 @@
-# my_TZSYS
-这是一个地产综合台账应用
+# 综合台账管理系统
+
+这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目综合台账数据。当前版本围绕合同主档、项目分期、附件、非跨期合同、跨期合同、补充合同、变更签证、结算等台账建立了本地数据结构和桌面操作界面。
+
+## 运行方式
+
+推荐在 Windows 环境运行：
+
+```bat
+run.bat
+```
+
+也可以在项目根目录直接执行：
+
+```bat
+python main.py
+```
+
+首次启动时，程序会自动创建 `data/ledger.db` 并按 `db_schema.sql` 初始化表结构与基础字典数据。
+
+## 目录结构
+
+```text
+.
+├── main.py                         应用入口
+├── run.bat                         Windows 启动脚本
+├── db_schema.sql                   SQLite 建表和初始化字典脚本
+├── data/                           本地数据库和上传文件目录
+├── scripts/
+│   └── validate_database.py        数据库结构与种子数据校验脚本
+├── src/
+│   ├── models/                     数据库与附件管理
+│   ├── views/                      Tkinter 页面
+│   └── utils/                      工具模块预留
+└── tests/                          单元测试
+```
+
+## 数据库说明
+
+- 默认数据库路径：`data/ledger.db`
+- 数据库文件、SQLite WAL/SHM 临时文件和上传附件不提交到 Git。
+- `DatabaseManager` 会在连接数据库时执行初始化或兼容迁移，不会删除已有业务数据。
+- 若需要全新空库，可在确认备份后手动移走旧的 `data/ledger.db`，再启动程序自动重建。
+
+## 测试与验证
+
+交付前建议在项目根目录执行以下命令：
+
+```bat
+python scripts\validate_database.py
+python -m unittest discover -s tests -v
+python -m compileall -q main.py src scripts tests
+```
+
+最近一次本地验证结果，执行日期：2026-07-09。
+
+- `python scripts\validate_database.py`：通过，11 张预期表与 24 条字典数据校验正常。
+- `python -m unittest discover -s tests -v`：通过，29 个测试全部成功。
+- `python -m compileall -q main.py src scripts tests`：通过，Python 源文件可编译。
+
+## 已接入模块
+
+- 项目分期台账
+- 合同主档台账
+- 附件上传与附件记录
+- 非跨期合同台账
+- 跨期合同台账与分摊明细
+- 补充合同台账
+- 变更签证台账
+- 结算台账
+- 数据库初始化、字典数据校验和单元测试
+
+## 待确认事项
+
+- 产值付款页面当前仍是主窗口中的预留入口，尚未接入独立页面。
+- 顶部全局搜索当前为提示占位，搜索、导出和汇总能力需继续接入。
+- OCR 识别当前为上传后的提示占位，尚未执行真实识别。
+- 业务状态、金额口径、跨期分摊规则和结算/付款联动规则仍需按最终业务确认继续固化。
+
+## 打包说明
+
+当前仓库未强制依赖 PyInstaller，且网络受限环境下不要主动安装依赖。若本机已经安装 PyInstaller，可在项目根目录尝试：
+
+```bat
+pyinstaller --noconfirm --windowed --name 综合台账管理系统 --add-data "db_schema.sql;." main.py
+```
+
+打包后需要重点验证：
+
+- 首次启动能创建 `data/ledger.db`。
+- 页面导航、增删改查、附件上传路径均正常。
+- `db_schema.sql` 被正确带入可执行程序运行目录。
+
+## 注意事项
+
+- 不要提交 `data/ledger.db` 或上传附件，这些属于本地运行数据。
+- 不要直接删除生产或试运行数据库；如需重建，请先备份。
+- 中文文档和源码按 UTF-8 保存；在旧版 PowerShell 中若直接 `Get-Content` 出现乱码，可使用 `Get-Content -Encoding UTF8` 查看。

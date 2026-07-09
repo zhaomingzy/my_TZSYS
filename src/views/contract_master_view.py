@@ -4,8 +4,39 @@
 
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+from src.models.attachment_manager import create_attachment_record
 from src.models.db_manager import db
 import os
+import sqlite3
+
+
+PERFORMANCE_STATUS = {'履行中': 0, '履约结束': 1, '违约结束': 2, '已终止': 3}
+PERFORMANCE_STATUS_LABELS = {value: key for key, value in PERFORMANCE_STATUS.items()}
+SETTLEMENT_STATUS = {'未结算': 0, '结算中': 1, '已结算': 2}
+SETTLEMENT_STATUS_LABELS = {value: key for key, value in SETTLEMENT_STATUS.items()}
+
+
+def parse_project_period_id(period_text):
+    if not period_text:
+        return None
+    try:
+        return int(period_text.split('ID:')[-1].rstrip(')'))
+    except (ValueError, IndexError):
+        return None
+
+
+def parse_contract_amount_origin(amount_text):
+    try:
+        amount = float((amount_text or '').strip() or 0)
+    except ValueError as exc:
+        raise ValueError('原始金额必须是数字') from exc
+    if amount < 0:
+        raise ValueError('原始金额不能为负数')
+    return amount
+
+
+def resolve_contract_file_id(file_path, existing_file_id=None):
+    return os.path.basename(file_path) if file_path else existing_file_id
 
 
 class ContractMasterView:
@@ -13,6 +44,7 @@ class ContractMasterView:
         self.parent = parent
         self.current_id = None
         self.file_path = None
+        self.file_id = None
 
         main = ttk.Frame(parent, padding=10)
         main.pack(fill=tk.BOTH, expand=True)
@@ -116,33 +148,20 @@ class ContractMasterView:
             self.tree.insert('', tk.END, values=tuple(r.values()))
 
     def load_periods(self, selected_id=None):
-        rows = db.execute_query('SELECT project_period_id, project_name FROM project_period ORDER BY project_period_id')
-        if not rows:
-            # 没有分期数据时，自动创建一个默认分期
-            db.execute_write(
-                'INSERT INTO project_period (project_name, project_period_status) VALUES (?, 1)',
-                ('默认项目',)
-            )
-            rows = db.execute_query('SELECT project_period_id, project_name FROM project_period ORDER BY project_period_id')
-        values = [f'{r["project_name"]} (ID:{r["project_period_id"]})' for r in rows]
+        options = db.get_project_period_options(include_inactive=True)
+        values = [option['label'] for option in options]
         self.period_combo['values'] = values
 
-        if selected_id:
-            for value in values:
-                if value.endswith(f'ID:{selected_id})'):
-                    self.period_combo.set(value)
+        if selected_id is not None:
+            for option in options:
+                if option['id'] == selected_id:
+                    self.period_combo.set(option['label'])
                     return
         if values and not self.period_combo.get():
             self.period_combo.set(values[0])
 
     def get_selected_period_id(self):
-        period_text = self.period_combo.get()
-        if not period_text:
-            return None
-        try:
-            return int(period_text.split('ID:')[-1].rstrip(')'))
-        except (ValueError, IndexError):
-            return None
+        return parse_project_period_id(self.period_combo.get())
 
     def browse_file(self):
         path = filedialog.askopenfilename()
@@ -172,10 +191,11 @@ class ContractMasterView:
         self.fields['原始金额'].insert(0, row['contract_amount_origin'] or '')
         self.fields['付款方式'].insert(0, row['payment_method_desc'] or '')
         self.cross_var.set('是' if row['is_cross_period'] else '否')
-        self.performance_combo.set({0: '履行中', 1: '履约结束', 2: '违约结束', 3: '已终止'}.get(row['performance_status'], '履行中'))
-        self.settlement_combo.set({0: '未结算', 1: '结算中', 2: '已结算'}.get(row['settlement_status'], '未结算'))
+        self.performance_combo.set(PERFORMANCE_STATUS_LABELS.get(row['performance_status'], '履行中'))
+        self.settlement_combo.set(SETTLEMENT_STATUS_LABELS.get(row['settlement_status'], '未结算'))
         self.load_periods(row['project_period_id'])
         if row['file_id']:
+            self.file_id = row['file_id']
             self.file_label.config(text=f'已选: {row["file_id"]}')
 
     def clear_form(self):
@@ -192,6 +212,7 @@ class ContractMasterView:
                 else:
                     widget.set('否')
         self.file_path = None
+        self.file_id = None
         self.file_label.config(text='未选择文件')
 
     def on_add(self):
@@ -211,18 +232,21 @@ class ContractMasterView:
             messagebox.showwarning('提示', '合同编号和名称不能为空')
             return
 
-        file_id = os.path.basename(self.file_path) if self.file_path else None
+        file_id = None if self.file_path else self.file_id
 
+        current_period = self.period_combo.get()
         self.load_periods()
+        if current_period:
+            self.period_combo.set(current_period)
         period_id = self.get_selected_period_id()
         if not period_id:
             messagebox.showwarning('提示', '请选择项目分期')
             return
 
         try:
-            contract_amount_origin = float(self.fields['原始金额'].get().strip() or 0)
-        except ValueError:
-            messagebox.showwarning('提示', '原始金额必须是数字')
+            contract_amount_origin = parse_contract_amount_origin(self.fields['原始金额'].get())
+        except ValueError as e:
+            messagebox.showwarning('提示', str(e))
             return
 
         params = (
@@ -235,8 +259,8 @@ class ContractMasterView:
             self.fields['履约结束'].get().strip(),
             contract_amount_origin,
             1 if self.cross_var.get() == '是' else 0,
-            {'履行中': 0, '履约结束': 1, '违约结束': 2, '已终止': 3}.get(self.performance_combo.get(), 0),
-            {'未结算': 0, '结算中': 1, '已结算': 2}.get(self.settlement_combo.get(), 0),
+            PERFORMANCE_STATUS.get(self.performance_combo.get(), 0),
+            SETTLEMENT_STATUS.get(self.settlement_combo.get(), 0),
             self.fields['付款方式'].get().strip(),
             file_id,
             period_id
@@ -248,10 +272,23 @@ class ContractMasterView:
                     SET contract_no=?, contract_name=?, contract_party_a=?, contract_party_b=?,
                         sign_date=?, start_date=?, end_date=?, contract_amount_origin=?,
                         is_cross_period=?, performance_status=?, settlement_status=?,
-                        payment_method_desc=?, file_id=COALESCE(?, file_id),
+                        payment_method_desc=?, file_id=?,
                         project_period_id=?, updated_at=CURRENT_TIMESTAMP
                     WHERE contract_id=?'''
                 db.execute_write(sql, params + (self.current_id,))
+                if self.file_path:
+                    attachment = create_attachment_record(
+                        self.file_path,
+                        related_table='contract_master',
+                        related_id=self.current_id,
+                        description='合同主档附件',
+                    )
+                    file_id = str(attachment['attachment_id'])
+                    db.execute_write(
+                        'UPDATE contract_master SET file_id = ?, updated_at = CURRENT_TIMESTAMP WHERE contract_id = ?',
+                        (file_id, self.current_id),
+                    )
+                db.refresh_contract_rollups(self.current_id)
                 messagebox.showinfo('成功', '合同已更新')
             else:
                 sql = '''INSERT INTO contract_master
@@ -260,7 +297,20 @@ class ContractMasterView:
                      performance_status, settlement_status, payment_method_desc, file_id,
                      project_period_id)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
-                db.execute_write(sql, params)
+                self.current_id = db.execute_write(sql, params)
+                if self.file_path:
+                    attachment = create_attachment_record(
+                        self.file_path,
+                        related_table='contract_master',
+                        related_id=self.current_id,
+                        description='合同主档附件',
+                    )
+                    file_id = str(attachment['attachment_id'])
+                    db.execute_write(
+                        'UPDATE contract_master SET file_id = ?, updated_at = CURRENT_TIMESTAMP WHERE contract_id = ?',
+                        (file_id, self.current_id),
+                    )
+                db.refresh_contract_rollups(self.current_id)
                 messagebox.showinfo('成功', '合同已添加')
         except Exception as e:
             messagebox.showerror('错误', f'保存失败: {e}')
@@ -274,8 +324,16 @@ class ContractMasterView:
             messagebox.showwarning('提示', '请先选择一条记录')
             return
         if messagebox.askyesno('确认', '确定删除？'):
-            db.execute_write('DELETE FROM contract_master WHERE contract_id = ?', (self.current_id,))
+            try:
+                db.execute_write('DELETE FROM contract_master WHERE contract_id = ?', (self.current_id,))
+            except sqlite3.IntegrityError:
+                messagebox.showerror('错误', '该合同已有下游台账记录，不能直接删除')
+                return
+            except Exception as e:
+                messagebox.showerror('错误', f'删除失败: {e}')
+                return
             messagebox.showinfo('成功', '已删除')
             self.refresh()
             self.current_id = None
+            self.clear_form()
 

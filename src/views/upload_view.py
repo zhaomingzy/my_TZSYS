@@ -6,19 +6,19 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import os
-import shutil
-from datetime import datetime
 
-
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'data', 'files')
+from src.models.attachment_manager import create_attachment_record, get_file_metadata
 
 
 class UploadDialog:
     """合同文件上传对话框"""
 
-    def __init__(self, parent: tk.Toplevel):
+    def __init__(self, parent: tk.Toplevel, related_table='unlinked_upload', related_id=None):
         self.parent = parent
         self.file_path = None
+        self.related_table = related_table
+        self.related_id = related_id
+        self.attachment = None
 
         # 主框架
         main = ttk.Frame(parent, padding=20)
@@ -48,14 +48,14 @@ class UploadDialog:
 
         # 识别模式选择
         ttk.Label(main, text='识别方式:').pack(anchor=tk.W, pady=(10, 2))
-        self.recognize_mode = tk.StringVar(value='auto')
-        ttk.Radiobutton(main, text='自动识别 + 人工确认', variable=self.recognize_mode, value='auto').pack(anchor=tk.W)
-        ttk.Radiobutton(main, text='仅上传，不识别', variable=self.recognize_mode, value='manual').pack(anchor=tk.W)
+        self.recognize_mode = tk.StringVar(value='upload_only')
+        ttk.Radiobutton(main, text='仅上传，不识别', variable=self.recognize_mode, value='upload_only').pack(anchor=tk.W)
+        ttk.Radiobutton(main, text='上传并识别（占位）', variable=self.recognize_mode, value='ocr_placeholder').pack(anchor=tk.W)
 
         # 按钮
         btn_frame = ttk.Frame(main)
         btn_frame.pack(fill=tk.X, pady=(15, 0))
-        ttk.Button(btn_frame, text='上传并识别', command=self.upload_and_process).pack(side=tk.RIGHT, padx=(5, 0))
+        ttk.Button(btn_frame, text='上传', command=self.upload_and_process).pack(side=tk.RIGHT, padx=(5, 0))
         ttk.Button(btn_frame, text='取消', command=parent.destroy).pack(side=tk.RIGHT)
 
     def browse_file(self):
@@ -77,16 +77,13 @@ class UploadDialog:
     def update_file_info(self, path: str):
         """更新文件信息显示"""
         try:
-            size = os.path.getsize(path)
+            metadata = get_file_metadata(path)
+            size = metadata['file_size']
             size_str = f'{size / 1024:.1f} KB' if size < 1024 * 1024 else f'{size / (1024 * 1024):.1f} MB'
+            file_type = metadata['file_type']
         except OSError:
             size_str = '未知'
-
-        ext = os.path.splitext(path)[1].lower()
-        type_map = {'.pdf': 'PDF', '.doc': 'Word', '.docx': 'Word', '.xls': 'Excel',
-                    '.xlsx': 'Excel', '.txt': '文本', '.jpg': '图片', '.jpeg': '图片',
-                    '.png': '图片', '.tif': '图片'}
-        file_type = type_map.get(ext, ext.upper()[1:])
+            file_type = ''
 
         self.info_labels['文件名'].config(text=os.path.basename(path))
         self.info_labels['大小'].config(text=size_str)
@@ -99,28 +96,21 @@ class UploadDialog:
             messagebox.showwarning('警告', '请先选择文件！')
             return
 
-        # 创建存档目录
-        date_folder = datetime.now().strftime('%Y%m%d')
-        target_dir = os.path.join(UPLOAD_DIR, date_folder)
-        os.makedirs(target_dir, exist_ok=True)
+        try:
+            self.attachment = create_attachment_record(
+                self.file_path,
+                related_table=self.related_table,
+                related_id=self.related_id,
+                description='上传并识别占位' if self.recognize_mode.get() == 'ocr_placeholder' else '仅上传，不识别',
+            )
+        except Exception as e:
+            messagebox.showerror('错误', f'上传失败: {e}')
+            return
 
-        # 复制文件
-        filename = os.path.basename(self.file_path)
-        target_path = os.path.join(target_dir, filename)
-
-        # 处理重名
-        base, ext = os.path.splitext(filename)
-        counter = 1
-        while os.path.exists(target_path):
-            target_path = os.path.join(target_dir, f'{base}_{counter}{ext}')
-            counter += 1
-
-        shutil.copy2(self.file_path, target_path)
-
-        # TODO: 触发 OCR 识别流程
-        if self.recognize_mode.get() == 'auto':
-            messagebox.showinfo('提示', f'文件已保存至:\n{target_path}\n\nOCR 识别功能开发中...')
+        target_path = self.attachment['file_path']
+        if self.recognize_mode.get() == 'ocr_placeholder':
+            messagebox.showinfo('提示', f'文件已入库并保存至:\n{target_path}\n\nOCR 识别功能开发中，暂未执行识别。')
         else:
-            messagebox.showinfo('成功', f'文件已保存至:\n{target_path}')
+            messagebox.showinfo('成功', f'文件已入库并保存至:\n{target_path}')
 
         self.parent.destroy()

@@ -4,11 +4,15 @@
 
 import tkinter as tk
 from tkinter import ttk, messagebox
+import sqlite3
 from src.models.db_manager import db
 
 
 class ProjectPeriodView:
     """项目分期台账管理页面"""
+
+    STATUS_LABELS = {1: '在建', 2: '完工', 3: '终止'}
+    STATUS_VALUES = {label: value for value, label in STATUS_LABELS.items()}
 
     def __init__(self, parent):
         self.parent = parent
@@ -38,7 +42,7 @@ class ProjectPeriodView:
 
         # 状态下拉框
         self.status_combo = ttk.Combobox(grid, width=28, state='readonly')
-        self.status_combo['values'] = [('在建', 1), ('完工', 2), ('终止', 3)]
+        self.status_combo['values'] = tuple(self.STATUS_VALUES.keys())
         self.status_combo.set('在建')
         self.status_combo.grid(row=1, column=3, padx=5, pady=3)
         self.fields['项目状态'] = self.status_combo
@@ -87,10 +91,9 @@ class ProjectPeriodView:
             self.tree.delete(item)
         rows = db.execute_query('SELECT * FROM project_period ORDER BY project_period_id DESC')
         for r in rows:
-            status_map = {1: '在建', 2: '完工', 3: '终止'}
             self.tree.insert('', tk.END, values=(
                 r['project_period_id'], r['project_name'], r['period_name'],
-                r['project_period_code'], status_map.get(r['project_period_status'], '?')
+                r['project_period_code'], self.STATUS_LABELS.get(r['project_period_status'], '?')
             ))
 
     def on_select(self, event):
@@ -101,13 +104,17 @@ class ProjectPeriodView:
         item = self.tree.item(selection[0])
         vals = item['values']
         self.current_id = vals[0]
+        row = db.get_project_period(self.current_id)
+        if not row:
+            messagebox.showwarning('提示', '选中的项目分期不存在，请刷新后重试')
+            self.current_id = None
+            return
         self.clear_form()
-        self.fields['项目名称'].insert(0, vals[1] or '')
-        self.fields['分期名称'].insert(0, vals[2] or '')
-        self.fields['项目分期编码'].insert(0, vals[3] or '')
-        status_map = {1: '在建', 2: '完工', 3: '终止'}
-        self.status_combo.set(status_map.get(vals[4], '在建'))
-        self.fields['备注'].insert(0, '')
+        self.fields['项目名称'].insert(0, row['project_name'] or '')
+        self.fields['分期名称'].insert(0, row['period_name'] or '')
+        self.fields['项目分期编码'].insert(0, row['project_period_code'] or '')
+        self.status_combo.set(self.STATUS_LABELS.get(row['project_period_status'], '在建'))
+        self.fields['备注'].insert(0, row['remark'] or '')
 
     def clear_form(self):
         """清空表单"""
@@ -138,28 +145,38 @@ class ProjectPeriodView:
             'project_name': project_name,
             'period_name': self.fields['分期名称'].get().strip(),
             'project_period_code': self.fields['项目分期编码'].get().strip(),
-            'project_period_status': {'在建': 1, '完工': 2, '终止': 3}.get(self.status_combo.get(), 1),
+            'project_period_status': self.STATUS_VALUES.get(self.status_combo.get(), 1),
             'remark': self.fields['备注'].get().strip(),
         }
 
-        if self.current_id:
-            # 更新
-            sql = '''UPDATE project_period SET project_name=?, period_name=?, project_period_code=?,
-                     project_period_status=?, remark=? WHERE project_period_id=?'''
-            db.execute_write(sql, (
-                data['project_name'], data['period_name'], data['project_period_code'],
-                data['project_period_status'], data['remark'], self.current_id
-            ))
-            messagebox.showinfo('成功', '记录已更新')
-        else:
-            # 新增
-            sql = '''INSERT INTO project_period (project_name, period_name, project_period_code,
-                     project_period_status, remark) VALUES (?, ?, ?, ?, ?)'''
-            db.execute_write(sql, (
-                data['project_name'], data['period_name'], data['project_period_code'],
-                data['project_period_status'], data['remark']
-            ))
-            messagebox.showinfo('成功', '记录已添加')
+        if db.project_period_code_exists(data['project_period_code'], self.current_id):
+            if not messagebox.askyesno('编码重复', '项目分期编码已存在，仍要保存吗？'):
+                return
+
+        try:
+            if self.current_id:
+                # 更新
+                sql = '''UPDATE project_period
+                         SET project_name=?, period_name=?, project_period_code=?,
+                             project_period_status=?, remark=?, updated_at=CURRENT_TIMESTAMP
+                         WHERE project_period_id=?'''
+                db.execute_write(sql, (
+                    data['project_name'], data['period_name'], data['project_period_code'],
+                    data['project_period_status'], data['remark'], self.current_id
+                ))
+                messagebox.showinfo('成功', '记录已更新')
+            else:
+                # 新增
+                sql = '''INSERT INTO project_period (project_name, period_name, project_period_code,
+                         project_period_status, remark) VALUES (?, ?, ?, ?, ?)'''
+                db.execute_write(sql, (
+                    data['project_name'], data['period_name'], data['project_period_code'],
+                    data['project_period_status'], data['remark']
+                ))
+                messagebox.showinfo('成功', '记录已添加')
+        except Exception as e:
+            messagebox.showerror('错误', f'保存失败: {e}')
+            return
 
         self.refresh()
         self.current_id = None
@@ -169,8 +186,14 @@ class ProjectPeriodView:
         if not self.current_id:
             messagebox.showwarning('提示', '请先选择一条记录')
             return
-        if messagebox.askyesno('确认', '确定要删除这条记录吗？'):
-            db.execute_write('DELETE FROM project_period WHERE project_period_id = ?', (self.current_id,))
+        row = db.get_project_period(self.current_id)
+        display_name = row['project_name'] if row else f'ID {self.current_id}'
+        if messagebox.askyesno('确认', f'确定要删除项目分期“{display_name}”吗？已有合同引用时将无法删除。'):
+            try:
+                db.execute_write('DELETE FROM project_period WHERE project_period_id = ?', (self.current_id,))
+            except sqlite3.IntegrityError:
+                messagebox.showerror('无法删除', '该项目分期已被合同或业务台账引用，不能删除。')
+                return
             messagebox.showinfo('成功', '记录已删除')
             self.refresh()
             self.current_id = None

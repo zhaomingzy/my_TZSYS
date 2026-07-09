@@ -40,8 +40,19 @@ Thumbs.db
 
 # Data files
 data/*.db
+data/*.db-*
+data/*.sqlite
+data/*.sqlite-*
 data/files/*
 !data/.gitkeep
+
+# Test / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Packaging
+*.spec
 
 # Logs
 *.log
