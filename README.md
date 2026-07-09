@@ -1,6 +1,6 @@
 # 综合台账管理系统
 
-这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目综合台账数据。当前版本围绕合同主档、项目分期、附件、非跨期合同、跨期合同、补充合同、变更签证、结算等台账建立了本地数据结构和桌面操作界面。
+这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目综合台账数据。当前版本围绕合同主档、项目分期、附件、非跨期合同、跨期合同、补充合同、变更签证、结算、产值付款、搜索和导出建立了本地数据结构和桌面操作界面。
 
 ## 运行方式
 
@@ -31,7 +31,7 @@ python main.py
 ├── src/
 │   ├── models/                     数据库与附件管理
 │   ├── views/                      Tkinter 页面
-│   └── utils/                      工具模块预留
+│   └── utils/                      导出等工具模块
 └── tests/                          单元测试
 ```
 
@@ -55,7 +55,7 @@ python -m compileall -q main.py src scripts tests
 最近一次本地验证结果，执行日期：2026-07-09。
 
 - `python scripts\validate_database.py`：通过，11 张预期表与 24 条字典数据校验正常。
-- `python -m unittest discover -s tests -v`：通过，29 个测试全部成功。
+- `python -m unittest discover -s tests -v`：通过，52 个测试全部成功。
 - `python -m compileall -q main.py src scripts tests`：通过，Python 源文件可编译。
 
 ## 已接入模块
@@ -68,14 +68,18 @@ python -m compileall -q main.py src scripts tests
 - 补充合同台账
 - 变更签证台账
 - 结算台账
+- 产值付款台账
+- 合同汇总金额刷新
+- 合同搜索结果窗口
+- 合同主档 CSV 导出
+- 当前列表 CSV 导出
 - 数据库初始化、字典数据校验和单元测试
 
 ## 待确认事项
 
-- 产值付款页面当前仍是主窗口中的预留入口，尚未接入独立页面。
-- 顶部全局搜索当前为提示占位，搜索、导出和汇总能力需继续接入。
 - OCR 识别当前为上传后的提示占位，尚未执行真实识别。
-- 业务状态、金额口径、跨期分摊规则和结算/付款联动规则仍需按最终业务确认继续固化。
+- 业务状态、金额口径、跨期分摊规则、结算/付款联动规则和汇总口径仍需按最终业务确认继续固化。
+- CSV 导出已实现基础能力，正式交付前建议用用户实际 Excel 环境复核中文编码、金额格式和字段顺序。
 
 ## 打包说明
 
