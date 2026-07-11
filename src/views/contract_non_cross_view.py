@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from src.models.db_manager import db
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
 MONEY_COLUMNS = (
@@ -200,6 +201,7 @@ class ContractNonCrossView:
         scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.configure(yscrollcommand=scrollbar.set)
+        add_horizontal_scrollbar(list_frame, self.tree)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
 
         detail_frame = ttk.LabelFrame(main, text='选中记录', padding=8)
@@ -233,6 +235,7 @@ class ContractNonCrossView:
                     format_money(row['calculated_paid_amount']),
                 ),
             )
+        autofit_treeview_columns(self.tree)
 
     def on_backfill(self):
         created = ensure_all_non_cross_records(db)

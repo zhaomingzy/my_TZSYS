@@ -29,3 +29,16 @@ def export_treeview_to_csv(file_path, tree):
             for index, col in enumerate(columns)
         })
     return export_dict_rows_to_csv(file_path, rows, list(headings.values()))
+
+
+def export_selected_fields_to_csv(file_path, rows, fields):
+    """Export rows using field definitions with stable labels and column order."""
+    fields = list(fields or [])
+    headers = [field['label'] for field in fields]
+    export_rows = []
+    for row in rows or []:
+        export_rows.append({
+            field['label']: row.get(field['key'], '')
+            for field in fields
+        })
+    return export_dict_rows_to_csv(file_path, export_rows, headers)

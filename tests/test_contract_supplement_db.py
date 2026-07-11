@@ -12,10 +12,13 @@ if PROJECT_ROOT not in sys.path:
 from src.models.db_manager import DatabaseManager
 from src.views.contract_supplement_view import (
     delete_contract_supplement,
+    get_contract_supplement_detail,
     get_contract_supplements,
+    list_row_values,
     parse_contract_id,
     parse_supplement_amount,
     save_contract_supplement,
+    sort_supplement_rows,
     validate_date_text,
 )
 
@@ -116,6 +119,7 @@ class ContractSupplementDbTest(unittest.TestCase):
         self.assertEqual(float(updated['supplement_amount']), 99)
         self.assertEqual(updated['affects_origin_amount'], 0)
         self.assertEqual(updated['status'], 0)
+        self.assertEqual(updated['file_id'], '13')
 
         rows = get_contract_supplements(self.db)
         self.assertEqual(len(rows), 1)
@@ -175,6 +179,92 @@ class ContractSupplementDbTest(unittest.TestCase):
                 'DELETE FROM contract_master WHERE contract_id = ?',
                 (self.contract_id,),
             )
+
+    def test_detail_read_supports_selection_fill_and_list_values(self):
+        supplement_id = save_contract_supplement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'supplement_no': 'BC-DETAIL',
+                'supplement_name': 'Detail Supplement',
+                'supplement_type': 1,
+                'supplement_amount': '35.20',
+                'sign_date': '2026-07-10',
+                'effective_date': '2026-07-11',
+                'affects_origin_amount': 1,
+                'file_id': '18',
+                'status': 1,
+                'remark': 'detail row',
+            },
+        )
+
+        detail = get_contract_supplement_detail(self.db, supplement_id)
+
+        self.assertIsNotNone(detail)
+        self.assertEqual(detail['supplement_no'], 'BC-DETAIL')
+        self.assertEqual(detail['contract_no'], 'HT-SUP-001')
+        self.assertEqual(detail['project_name'], 'Project Alpha')
+        self.assertEqual(float(detail['contract_amount_dynamic']), 1035.2)
+        values = list_row_values(
+            detail,
+            ('supplement_id', 'project_period', 'supplement_type', 'supplement_amount', 'status'),
+        )
+        self.assertEqual(values[0], supplement_id)
+        self.assertEqual(values[1], 'Project Alpha / Phase 1 [ALPHA-P1]')
+        self.assertEqual(values[2], '一般补充')
+        self.assertEqual(values[3], '35.20')
+        self.assertEqual(values[4], '生效')
+
+    def test_update_preserves_existing_file_id_when_no_new_attachment(self):
+        supplement_id = save_contract_supplement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'supplement_amount': 1,
+                'file_id': 'old-file',
+            },
+        )
+
+        save_contract_supplement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'supplement_amount': 2,
+                'file_id': self.get_supplement(supplement_id)['file_id'],
+            },
+            supplement_id=supplement_id,
+        )
+
+        self.assertEqual(self.get_supplement(supplement_id)['file_id'], 'old-file')
+
+    def test_sort_supplement_rows_uses_numeric_date_and_text_rules(self):
+        first_id = save_contract_supplement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'supplement_no': 'B',
+                'supplement_amount': 200,
+                'sign_date': '2026-07-11',
+            },
+        )
+        second_id = save_contract_supplement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'supplement_no': 'A',
+                'supplement_amount': 50,
+                'sign_date': '2026-07-10',
+            },
+        )
+        rows = get_contract_supplements(self.db)
+
+        by_amount = sort_supplement_rows(rows, 'supplement_amount')
+        by_date_desc = sort_supplement_rows(rows, 'sign_date', descending=True)
+        by_text = sort_supplement_rows(rows, 'supplement_no')
+
+        self.assertEqual([row['supplement_id'] for row in by_amount], [second_id, first_id])
+        self.assertEqual([row['supplement_id'] for row in by_date_desc], [first_id, second_id])
+        self.assertEqual([row['supplement_id'] for row in by_text], [second_id, first_id])
 
 
 class ContractSupplementLogicTest(unittest.TestCase):

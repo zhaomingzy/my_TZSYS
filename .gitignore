@@ -45,6 +45,8 @@ data/*.sqlite
 data/*.sqlite-*
 data/files/*
 !data/.gitkeep
+data/demo_attachments/*
+*.docx
 
 # Test / coverage
 .pytest_cache/

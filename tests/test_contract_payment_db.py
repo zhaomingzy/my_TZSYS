@@ -13,8 +13,12 @@ from src.models.db_manager import DatabaseManager
 from src.views.contract_payment_view import (
     delete_contract_payment,
     get_payment,
+    get_payment_detail,
+    get_payment_rows,
+    payment_list_values,
     parse_non_negative_amount,
     save_contract_payment,
+    sort_payment_rows,
 )
 
 
@@ -104,14 +108,80 @@ class ContractPaymentDbTest(unittest.TestCase):
         self.assertEqual(updated['contract_id'], self.other_contract_id)
         self.assertEqual(updated['project_period_id'], self.other_period_id)
         self.assertEqual(updated['payment_batch_no'], 'PAY-002')
+        self.assertEqual(updated['file_id'], 'payment.pdf')
         self.assertEqual(float(updated['before_payment_confirmed_output_amount']), 700)
         self.assertEqual(float(updated['before_payment_paid_amount']), 500)
         self.assertEqual(float(updated['current_application_amount']), 120)
         self.assertEqual(float(updated['current_confirmed_output_amount']), 140)
         self.assertEqual(updated['payment_status'], 2)
 
+        save_contract_payment(
+            self.db,
+            self.base_payment_values(
+                contract_id=self.other_contract_id,
+                payment_batch_no='PAY-003',
+                file_id='replacement.pdf',
+            ),
+            payment_application_id=payment_id,
+        )
+        self.assertEqual(get_payment(self.db, payment_id)['file_id'], 'replacement.pdf')
+
         delete_contract_payment(self.db, payment_id)
         self.assertIsNone(get_payment(self.db, payment_id))
+
+    def test_payment_detail_read_supports_selection_backfill(self):
+        payment_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(
+                payment_batch_no='PAY-DETAIL',
+                payment_method='Bank transfer',
+                remark='detail remark',
+            ),
+        )
+
+        detail = get_payment_detail(self.db, payment_id)
+
+        self.assertEqual(detail['payment_application_id'], payment_id)
+        self.assertEqual(detail['contract_no'], 'HT-PAY-001')
+        self.assertEqual(detail['contract_name'], 'Payment Contract')
+        self.assertEqual(detail['project_period'], 'Project Alpha / Phase 1 [ALPHA-P1]')
+        self.assertEqual(detail['payment_status_label'], '待审核')
+        self.assertEqual(detail['payment_method'], 'Bank transfer')
+        self.assertEqual(detail['remark'], 'detail remark')
+
+    def test_payment_list_values_and_sorting_use_row_data(self):
+        first_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(
+                payment_batch_no='PAY-SMALL',
+                current_application_amount='9',
+                payment_date='2026-07-02',
+            ),
+        )
+        second_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(
+                payment_batch_no='PAY-LARGE',
+                current_application_amount='100',
+                payment_date='2026-07-01',
+            ),
+        )
+        rows = get_payment_rows(self.db)
+
+        values = payment_list_values(
+            next(row for row in rows if row['payment_application_id'] == first_id),
+            ('payment_application_id', 'payment_batch_no', 'current_application_amount'),
+        )
+        self.assertEqual(values, (first_id, 'PAY-SMALL', '9.00'))
+
+        self.assertEqual(
+            [row['payment_application_id'] for row in sort_payment_rows(rows, 'current_application_amount')],
+            [first_id, second_id],
+        )
+        self.assertEqual(
+            [row['payment_application_id'] for row in sort_payment_rows(rows, 'payment_date')],
+            [second_id, first_id],
+        )
 
     def test_negative_amounts_are_rejected(self):
         with self.assertRaises(ValueError):

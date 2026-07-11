@@ -8,6 +8,7 @@ from tkinter import ttk, filedialog, messagebox
 import os
 
 from src.models.attachment_manager import create_attachment_record, get_file_metadata
+from src.models.contract_recognizer import recognize_contract_file
 
 
 class UploadDialog:
@@ -50,7 +51,7 @@ class UploadDialog:
         ttk.Label(main, text='识别方式:').pack(anchor=tk.W, pady=(10, 2))
         self.recognize_mode = tk.StringVar(value='upload_only')
         ttk.Radiobutton(main, text='仅上传，不识别', variable=self.recognize_mode, value='upload_only').pack(anchor=tk.W)
-        ttk.Radiobutton(main, text='上传并识别（占位）', variable=self.recognize_mode, value='ocr_placeholder').pack(anchor=tk.W)
+        ttk.Radiobutton(main, text='上传并识别', variable=self.recognize_mode, value='auto_recognize').pack(anchor=tk.W)
 
         # 按钮
         btn_frame = ttk.Frame(main)
@@ -61,11 +62,9 @@ class UploadDialog:
     def browse_file(self):
         """浏览选择文件"""
         filetypes = [
-            ('合同文件', '*.pdf *.doc *.docx *.xls *.xlsx *.txt *.jpg *.png *.tif'),
+            ('合同文件', '*.pdf *.docx'),
             ('PDF', '*.pdf'),
-            ('Word', '*.doc *.docx'),
-            ('Excel', '*.xls *.xlsx'),
-            ('图片', '*.jpg *.jpeg *.png *.tif'),
+            ('Word', '*.docx'),
             ('所有文件', '*.*')
         ]
         path = filedialog.askopenfilename(filetypes=filetypes)
@@ -101,15 +100,24 @@ class UploadDialog:
                 self.file_path,
                 related_table=self.related_table,
                 related_id=self.related_id,
-                description='上传并识别占位' if self.recognize_mode.get() == 'ocr_placeholder' else '仅上传，不识别',
+                description='上传并识别' if self.recognize_mode.get() == 'auto_recognize' else '仅上传，不识别',
             )
         except Exception as e:
             messagebox.showerror('错误', f'上传失败: {e}')
             return
 
         target_path = self.attachment['file_path']
-        if self.recognize_mode.get() == 'ocr_placeholder':
-            messagebox.showinfo('提示', f'文件已入库并保存至:\n{target_path}\n\nOCR 识别功能开发中，暂未执行识别。')
+        if self.recognize_mode.get() == 'auto_recognize':
+            try:
+                recognized = recognize_contract_file(target_path)
+            except Exception as exc:
+                messagebox.showwarning('识别未完成', f'文件已入库并保存至:\n{target_path}\n\n{exc}')
+            else:
+                if recognized:
+                    summary = '\n'.join(f'{key}: {value}' for key, value in recognized.items())
+                    messagebox.showinfo('识别完成', f'文件已入库并保存至:\n{target_path}\n\n识别结果:\n{summary}')
+                else:
+                    messagebox.showinfo('识别结果', f'文件已入库并保存至:\n{target_path}\n\n未识别到可用字段。')
         else:
             messagebox.showinfo('成功', f'文件已入库并保存至:\n{target_path}')
 

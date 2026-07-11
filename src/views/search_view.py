@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from src.models.db_manager import db
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
 def format_money(value):
@@ -58,6 +59,7 @@ class SearchResultWindow:
         scrollbar = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.configure(yscrollcommand=scrollbar.set)
+        add_horizontal_scrollbar(frame, self.tree)
 
     def refresh(self):
         for item in self.tree.get_children():
@@ -84,4 +86,5 @@ class SearchResultWindow:
                     format_money(row['paid_amount']),
                 ),
             )
+        autofit_treeview_columns(self.tree)
         self.summary_var.set(f'关键词 "{self.keyword}" 找到 {len(rows)} 条合同记录')

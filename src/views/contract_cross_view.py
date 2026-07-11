@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from src.models.db_manager import db
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
 def format_money(value):
@@ -446,6 +447,7 @@ class ContractCrossView:
         master_scrollbar = ttk.Scrollbar(master_frame, orient=tk.VERTICAL, command=self.master_tree.yview)
         master_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.master_tree.configure(yscrollcommand=master_scrollbar.set)
+        add_horizontal_scrollbar(master_frame, self.master_tree)
         self.master_tree.bind('<<TreeviewSelect>>', self.on_master_select)
 
         allocation_header = ttk.Frame(main)
@@ -506,6 +508,7 @@ class ContractCrossView:
         )
         allocation_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.allocation_tree.configure(yscrollcommand=allocation_scrollbar.set)
+        add_horizontal_scrollbar(allocation_frame, self.allocation_tree)
         self.allocation_tree.bind('<<TreeviewSelect>>', self.on_allocation_select)
         self.allocation_tree.bind('<Double-1>', lambda event: self.on_edit_allocation())
 
@@ -538,6 +541,8 @@ class ContractCrossView:
                     format_money(row['allocated_origin_total']),
                 ),
             )
+
+        autofit_treeview_columns(self.master_tree)
 
         if selected_id and self.master_tree.exists(str(selected_id)):
             self.master_tree.selection_set(str(selected_id))
@@ -604,6 +609,8 @@ class ContractCrossView:
                     format_money(row['allocated_paid_amount']),
                 ),
             )
+
+        autofit_treeview_columns(self.allocation_tree)
 
         warning = '，比例合计超过100%，请关注' if total_ratio > 100 else ''
         self.status_text.set(

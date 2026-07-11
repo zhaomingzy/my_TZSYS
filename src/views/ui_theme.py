@@ -1,0 +1,124 @@
+"""Shared ttk presentation helpers for the ledger desktop application."""
+
+from tkinter import font as tkfont
+from tkinter import ttk
+
+
+COLORS = {
+    # iOS-inspired semantic colors: grouped background, white cards and system blue.
+    'canvas': '#F2F2F7',
+    'surface': '#FFFFFF',
+    'field': '#F2F2F7',
+    'border': '#D1D1D6',
+    'text': '#1C1C1E',
+    'muted': '#6C6C70',
+    'primary': '#007AFF',
+    'primary_active': '#0066D6',
+    'accent': '#0A84FF',
+    'accent_active': '#0070E0',
+    'danger': '#FF3B30',
+    'danger_active': '#D92D24',
+    'header': '#F8F8FA',
+    'header_text': '#1C1C1E',
+    'selection': '#DCEBFF',
+}
+
+FONT = ('Segoe UI', 10)
+FONT_BOLD = ('Segoe UI Semibold', 10)
+
+
+def apply_app_style(root):
+    """Configure the restrained, data-first visual language used by every view."""
+    root.configure(background=COLORS['canvas'])
+    style = ttk.Style(root)
+    try:
+        style.theme_use('clam')
+    except Exception:
+        pass
+
+    style.configure('.', font=FONT, foreground=COLORS['text'])
+    style.configure('TFrame', background=COLORS['canvas'])
+    style.configure('Surface.TFrame', background=COLORS['surface'])
+    style.configure('Toolbar.TFrame', background=COLORS['header'])
+    style.configure('Nav.TFrame', background=COLORS['surface'])
+
+    style.configure('TLabel', background=COLORS['canvas'], foreground=COLORS['text'])
+    style.configure('Toolbar.TLabel', background=COLORS['header'], foreground=COLORS['header_text'])
+    style.configure('AppTitle.TLabel', background=COLORS['header'], foreground=COLORS['header_text'], font=('Segoe UI Semibold', 17))
+    style.configure('AppSubtitle.TLabel', background=COLORS['header'], foreground=COLORS['muted'], font=('Segoe UI', 9))
+    style.configure('PageTitle.TLabel', background=COLORS['canvas'], foreground=COLORS['text'], font=('Segoe UI Semibold', 18))
+    style.configure('PageHint.TLabel', background=COLORS['canvas'], foreground=COLORS['muted'], font=('Segoe UI', 9))
+    style.configure('NavTitle.TLabel', background=COLORS['surface'], foreground=COLORS['muted'], font=('Segoe UI Semibold', 9))
+
+    style.configure('TLabelframe', background=COLORS['surface'], bordercolor='#E5E5EA', relief='flat', borderwidth=1)
+    style.configure('TLabelframe.Label', background=COLORS['surface'], foreground=COLORS['primary'], font=FONT_BOLD)
+
+    style.configure('TEntry', fieldbackground=COLORS['field'], bordercolor=COLORS['field'], padding=(9, 6))
+    style.configure('TCombobox', fieldbackground=COLORS['field'], bordercolor=COLORS['field'], padding=(8, 5))
+    style.map('TEntry', bordercolor=[('focus', COLORS['primary'])])
+    style.map('TCombobox', fieldbackground=[('readonly', COLORS['field'])], bordercolor=[('focus', COLORS['primary'])])
+
+    style.configure('TButton', background=COLORS['surface'], foreground=COLORS['primary'], bordercolor=COLORS['surface'], padding=(10, 6), relief='flat')
+    style.map('TButton', background=[('active', '#F2F2F7'), ('pressed', '#E5E5EA')])
+    style.configure('Secondary.TButton', background='#EAF3FF', foreground=COLORS['primary'], bordercolor='#EAF3FF')
+    style.map('Secondary.TButton', background=[('active', '#D9E9FF'), ('pressed', '#C9E0FF')])
+    style.configure('Primary.TButton', background=COLORS['primary'], foreground='white', bordercolor=COLORS['primary'])
+    style.map('Primary.TButton', background=[('active', COLORS['primary_active']), ('pressed', COLORS['primary_active'])])
+    style.configure('Accent.TButton', background=COLORS['accent'], foreground='white', bordercolor=COLORS['accent'])
+    style.map('Accent.TButton', background=[('active', COLORS['accent_active']), ('pressed', COLORS['accent_active'])])
+    style.configure('Danger.TButton', background='#FFF0EF', foreground=COLORS['danger'], bordercolor='#FFF0EF')
+    style.map('Danger.TButton', background=[('active', '#FFE2E0'), ('pressed', '#FFD5D1')])
+    style.configure('Nav.TButton', background=COLORS['surface'], foreground=COLORS['text'], borderwidth=0, anchor='w', padding=(13, 9))
+    style.map('Nav.TButton', background=[('active', '#F2F2F7')])
+    style.configure('Active.Nav.TButton', background='#E5F0FF', foreground=COLORS['primary'], font=FONT_BOLD, borderwidth=0, anchor='w', padding=(13, 9))
+    style.map('Active.Nav.TButton', background=[('active', '#D8E9FF')])
+
+    style.configure('Treeview', background=COLORS['surface'], fieldbackground=COLORS['surface'], foreground=COLORS['text'], bordercolor='#E5E5EA', rowheight=34, font=FONT)
+    style.map('Treeview', background=[('selected', COLORS['selection'])], foreground=[('selected', COLORS['text'])])
+    style.configure('Treeview.Heading', background='#F2F2F7', foreground=COLORS['muted'], relief='flat', font=FONT_BOLD, padding=(10, 9))
+    style.map('Treeview.Heading', background=[('active', '#E5E5EA')])
+    style.configure('TScrollbar', background='#C7C7CC', troughcolor=COLORS['canvas'], bordercolor=COLORS['canvas'], arrowsize=12)
+
+
+def apply_action_button_hierarchy(container):
+    """Assign consistent visual priority without changing each view's commands."""
+    for child in container.winfo_children():
+        if isinstance(child, ttk.Button):
+            label = child.cget('text')
+            if label in {'保存', '上传'}:
+                child.configure(style='Primary.TButton')
+            elif label == '删除' or label.startswith('删除'):
+                child.configure(style='Danger.TButton')
+            elif '批量识别导入' in label:
+                child.configure(style='Accent.TButton')
+            elif label in {'新增', '编辑', '刷新'} or label.startswith('补齐') or label.startswith('新增分摊') or label.startswith('编辑分摊'):
+                child.configure(style='Secondary.TButton')
+        apply_action_button_hierarchy(child)
+
+
+def add_horizontal_scrollbar(container, tree):
+    """Keep wide financial ledgers usable when the application window is narrow."""
+    scrollbar = ttk.Scrollbar(container, orient='horizontal', command=tree.xview)
+    scrollbar.pack(side='bottom', fill='x')
+    tree.configure(xscrollcommand=scrollbar.set)
+    return scrollbar
+
+
+def autofit_treeview_columns(tree, min_width=72, max_width=280):
+    """Fit a ledger's columns to visible headers and rows within readable limits.
+
+    ttk.Treeview cells are single-line widgets and cannot wrap text natively.
+    A maximum width works with the horizontal scrollbar instead of creating
+    inconsistent row heights or hiding financial values.
+    """
+    style = ttk.Style(tree)
+    body_font = tkfont.Font(font=style.lookup('Treeview', 'font') or 'TkDefaultFont')
+    heading_font = tkfont.Font(font=style.lookup('Treeview.Heading', 'font') or 'TkDefaultFont')
+
+    for column in tree['columns']:
+        heading = tree.heading(column, 'text') or ''
+        width = heading_font.measure(str(heading)) + 26
+        for item in tree.get_children(''):
+            value = tree.set(item, column)
+            width = max(width, body_font.measure(str(value)) + 24)
+        tree.column(column, width=max(min_width, min(width, max_width)), stretch=False)

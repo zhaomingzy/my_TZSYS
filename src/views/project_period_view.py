@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import sqlite3
 from src.models.db_manager import db
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
 class ProjectPeriodView:
@@ -62,7 +63,7 @@ class ProjectPeriodView:
         list_frame.pack(fill=tk.BOTH, expand=True)
 
         columns = ('project_period_id', 'project_name', 'period_name', 'project_period_code', 'project_period_status')
-        self.tree = ttk.Treeview(list_frame, columns=columns, show='headings', height=8)
+        self.tree = ttk.Treeview(list_frame, columns=columns, show='headings', height=8, selectmode='browse')
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.tree.heading('project_period_id', text='分期ID')
@@ -80,6 +81,7 @@ class ProjectPeriodView:
         scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.configure(yscrollcommand=scrollbar.set)
+        add_horizontal_scrollbar(list_frame, self.tree)
 
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
 
@@ -95,6 +97,7 @@ class ProjectPeriodView:
                 r['project_period_id'], r['project_name'], r['period_name'],
                 r['project_period_code'], self.STATUS_LABELS.get(r['project_period_status'], '?')
             ))
+        autofit_treeview_columns(self.tree)
 
     def on_select(self, event):
         """选中行时填充表单"""

@@ -11,9 +11,11 @@ if PROJECT_ROOT not in sys.path:
 
 from src.models.db_manager import DatabaseManager
 from src.views.contract_master_view import (
+    contract_list_values,
     parse_contract_amount_origin,
     parse_project_period_id,
     resolve_contract_file_id,
+    sort_contract_rows,
 )
 
 
@@ -172,6 +174,31 @@ class ContractMasterDbTest(unittest.TestCase):
 
 
 class ContractMasterViewLogicTest(unittest.TestCase):
+    def test_contract_list_values_uses_row_values_not_dict_keys(self):
+        row = {
+            'contract_id': 7,
+            'contract_no': 'HT-TEST-007',
+            'contract_name': 'Contract Seven',
+        }
+        values = contract_list_values(row, ('contract_id', 'contract_no', 'contract_name'))
+
+        self.assertEqual(values, (7, 'HT-TEST-007', 'Contract Seven'))
+
+    def test_contract_list_sort_uses_numeric_or_text_order_by_column(self):
+        rows = [
+            {'contract_id': 10, 'contract_name': 'Beta', 'contract_amount_origin': 9},
+            {'contract_id': 2, 'contract_name': 'Alpha', 'contract_amount_origin': 100},
+        ]
+
+        self.assertEqual(
+            [row['contract_id'] for row in sort_contract_rows(rows, 'contract_amount_origin')],
+            [10, 2],
+        )
+        self.assertEqual(
+            [row['contract_name'] for row in sort_contract_rows(rows, 'contract_name')],
+            ['Alpha', 'Beta'],
+        )
+
     def test_project_period_id_parser(self):
         self.assertEqual(parse_project_period_id('Project Alpha / Phase 1 [ALPHA-P1] (ID:7)'), 7)
         self.assertEqual(parse_project_period_id('Project Only (ID:11)'), 11)

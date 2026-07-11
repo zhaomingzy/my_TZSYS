@@ -13,10 +13,12 @@ from src.models.db_manager import DatabaseManager
 from src.views.contract_settlement_view import (
     calculate_contract_settlement_total,
     delete_settlement,
+    get_settlement_detail,
     get_settlement_rows,
     parse_contract_id,
     parse_settlement_amount,
     save_settlement,
+    sort_settlement_rows,
 )
 
 
@@ -113,6 +115,58 @@ class ContractSettlementDbTest(unittest.TestCase):
         delete_settlement(self.db, settlement_id)
         self.assertIsNone(self.get_settlement(settlement_id))
 
+    def test_settlement_detail_supports_read_only_selection_fill(self):
+        settlement_id = save_settlement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'settlement_no': 'JS-DETAIL',
+                'settlement_name': 'Detail Settlement',
+                'settlement_amount': 456.78,
+                'settlement_date': '2026-07-11',
+                'settlement_status': 2,
+                'settlement_basis': 'Final audit statement',
+                'file_id': '123',
+                'remark': 'Readonly detail source',
+            },
+        )
+
+        detail = get_settlement_detail(self.db, settlement_id)
+
+        self.assertEqual(detail['settlement_id'], settlement_id)
+        self.assertEqual(detail['settlement_no'], 'JS-DETAIL')
+        self.assertEqual(detail['contract_no'], 'HT-SET-001')
+        self.assertEqual(detail['project_name'], 'Project Alpha')
+        self.assertEqual(detail['settlement_status_label'], '已结算')
+        self.assertEqual(float(detail['contract_settlement_total']), 456.78)
+        self.assertEqual(detail['settlement_basis'], 'Final audit statement')
+
+    def test_update_can_preserve_existing_attachment_id(self):
+        settlement_id = save_settlement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'settlement_no': 'JS-FILE',
+                'settlement_name': 'File Settlement',
+                'settlement_amount': 10,
+                'file_id': 'old-attachment',
+            },
+        )
+
+        save_settlement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'settlement_no': 'JS-FILE',
+                'settlement_name': 'File Settlement Updated',
+                'settlement_amount': 20,
+                'file_id': self.get_settlement(settlement_id)['file_id'],
+            },
+            settlement_id=settlement_id,
+        )
+
+        self.assertEqual(self.get_settlement(settlement_id)['file_id'], 'old-attachment')
+
     def test_save_settlement_uses_current_contract_project_period(self):
         other_contract_id = self.insert_contract(
             contract_no='HT-SET-002',
@@ -188,6 +242,41 @@ class ContractSettlementViewLogicTest(unittest.TestCase):
             parse_settlement_amount('abc')
         with self.assertRaises(ValueError):
             parse_settlement_amount('-1')
+
+    def test_settlement_list_sort_uses_numeric_date_or_text_order(self):
+        rows = [
+            {
+                'settlement_id': 3,
+                'settlement_name': 'Beta',
+                'settlement_amount': 20,
+                'settlement_date': '2026-07-10',
+            },
+            {
+                'settlement_id': 1,
+                'settlement_name': 'Alpha',
+                'settlement_amount': 100,
+                'settlement_date': '2026-07-09',
+            },
+            {
+                'settlement_id': 2,
+                'settlement_name': 'Gamma',
+                'settlement_amount': 5,
+                'settlement_date': '2026-07-11',
+            },
+        ]
+
+        self.assertEqual(
+            [row['settlement_amount'] for row in sort_settlement_rows(rows, 'settlement_amount')],
+            [5, 20, 100],
+        )
+        self.assertEqual(
+            [row['settlement_date'] for row in sort_settlement_rows(rows, 'settlement_date', descending=True)],
+            ['2026-07-11', '2026-07-10', '2026-07-09'],
+        )
+        self.assertEqual(
+            [row['settlement_name'] for row in sort_settlement_rows(rows, 'settlement_name')],
+            ['Alpha', 'Beta', 'Gamma'],
+        )
 
 
 if __name__ == '__main__':

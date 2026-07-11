@@ -1,9 +1,133 @@
 ﻿import sqlite3
 import os
+from datetime import date
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 DB_PATH = os.path.join(PROJECT_ROOT, 'data', 'ledger.db')
 SCHEMA_PATH = os.path.join(PROJECT_ROOT, 'db_schema.sql')
+
+CONTRACT_EXPORT_FIELDS = (
+    {
+        'key': 'contract_no',
+        'label': '合同编号',
+        'expr': 'c.contract_no',
+        'default': True,
+    },
+    {
+        'key': 'contract_name',
+        'label': '合同名称',
+        'expr': 'c.contract_name',
+        'default': True,
+    },
+    {
+        'key': 'project_name',
+        'label': '项目名称',
+        'expr': 'p.project_name',
+        'default': True,
+    },
+    {
+        'key': 'period_name',
+        'label': '分期名称',
+        'expr': "COALESCE(p.period_name, '')",
+        'default': True,
+    },
+    {
+        'key': 'contract_amount_origin',
+        'label': '原始金额',
+        'expr': 'c.contract_amount_origin',
+        'default': True,
+    },
+    {
+        'key': 'contract_amount_dynamic',
+        'label': '动态金额',
+        'expr': 'c.contract_amount_dynamic',
+        'default': True,
+    },
+    {
+        'key': 'settlement_amount',
+        'label': '结算金额',
+        'expr': 'c.settlement_amount',
+        'default': True,
+    },
+    {
+        'key': 'output_amount_confirmed',
+        'label': '确认产值',
+        'expr': 'c.output_amount_confirmed',
+        'default': True,
+    },
+    {
+        'key': 'paid_amount',
+        'label': '已付金额',
+        'expr': 'c.paid_amount',
+        'default': True,
+    },
+    {
+        'key': 'contract_party_a',
+        'label': '甲方',
+        'expr': "COALESCE(c.contract_party_a, '')",
+        'default': False,
+    },
+    {
+        'key': 'contract_party_b',
+        'label': '乙方',
+        'expr': "COALESCE(c.contract_party_b, '')",
+        'default': False,
+    },
+    {
+        'key': 'sign_date',
+        'label': '签约日期',
+        'expr': "COALESCE(c.sign_date, '')",
+        'default': False,
+    },
+    {
+        'key': 'start_date',
+        'label': '开始日期',
+        'expr': "COALESCE(c.start_date, '')",
+        'default': False,
+    },
+    {
+        'key': 'end_date',
+        'label': '结束日期',
+        'expr': "COALESCE(c.end_date, '')",
+        'default': False,
+    },
+    {
+        'key': 'is_cross_period_label',
+        'label': '是否跨期',
+        'expr': "CASE COALESCE(c.is_cross_period, 0) WHEN 1 THEN '是' ELSE '否' END",
+        'default': False,
+    },
+    {
+        'key': 'performance_status_label',
+        'label': '履约状态',
+        'expr': (
+            "CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束' "
+            "WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END"
+        ),
+        'default': False,
+    },
+    {
+        'key': 'settlement_status_label',
+        'label': '结算状态',
+        'expr': (
+            "CASE c.settlement_status WHEN 0 THEN '未结算' WHEN 1 THEN '结算中' "
+            "WHEN 2 THEN '已结算' ELSE '' END"
+        ),
+        'default': False,
+    },
+    {
+        'key': 'created_at',
+        'label': '创建时间',
+        'expr': "COALESCE(c.created_at, '')",
+        'default': False,
+    },
+    {
+        'key': 'updated_at',
+        'label': '更新时间',
+        'expr': "COALESCE(c.updated_at, '')",
+        'default': False,
+    },
+)
 
 class DatabaseManager:
     def __init__(self, db_path=DB_PATH):
@@ -255,6 +379,55 @@ class DatabaseManager:
             refreshed += 1
         return refreshed
 
+    def get_contract_detail(self, contract_id):
+        """Return one contract with the read-only amounts used by the master view."""
+        rows = self.execute_query(
+            '''
+            SELECT
+                c.*,
+                COALESCE(p.project_name, '') AS project_name,
+                COALESCE(p.period_name, '') AS period_name,
+                COALESCE(p.project_period_code, '') AS project_period_code,
+                COALESCE(s.supplement_amount, 0) AS supplement_amount,
+                COALESCE(ch.change_amount, 0) AS change_amount,
+                COALESCE(pay.application_amount, 0) AS application_amount,
+                CASE COALESCE(c.is_cross_period, 0) WHEN 1 THEN '是' ELSE '否' END
+                    AS is_cross_period_label,
+                CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束'
+                    WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END
+                    AS performance_status_label,
+                CASE c.settlement_status WHEN 0 THEN '未结算' WHEN 1 THEN '结算中'
+                    WHEN 2 THEN '已结算' ELSE '' END AS settlement_status_label,
+                CASE c.recognition_status WHEN 0 THEN '待识别' WHEN 1 THEN '识别中'
+                    WHEN 2 THEN '识别成功' WHEN 3 THEN '识别失败' ELSE '' END
+                    AS recognition_status_label,
+                CASE c.data_source WHEN 1 THEN '人工录入' WHEN 2 THEN '自动识别' ELSE '' END
+                    AS data_source_label
+            FROM contract_master c
+            LEFT JOIN project_period p ON p.project_period_id = c.project_period_id
+            LEFT JOIN (
+                SELECT contract_id, SUM(supplement_amount) AS supplement_amount
+                FROM contract_supplement
+                WHERE COALESCE(status, 1) = 1 AND COALESCE(affects_origin_amount, 1) = 1
+                GROUP BY contract_id
+            ) s ON s.contract_id = c.contract_id
+            LEFT JOIN (
+                SELECT contract_id, SUM(change_amount) AS change_amount
+                FROM contract_change
+                WHERE approval_status = 2
+                GROUP BY contract_id
+            ) ch ON ch.contract_id = c.contract_id
+            LEFT JOIN (
+                SELECT contract_id, SUM(current_application_amount) AS application_amount
+                FROM contract_payment
+                GROUP BY contract_id
+            ) pay ON pay.contract_id = c.contract_id
+            WHERE c.contract_id = ?
+            ''',
+            (contract_id,),
+        )
+        return rows[0] if rows else None
+
     def _sum_optional(self, table_name, amount_column, contract_id, where='1 = 1', params=()):
         if not self.table_exists(table_name):
             return 0.0
@@ -408,6 +581,116 @@ class DatabaseManager:
             ORDER BY c.contract_id DESC
             '''
         )
+
+    def get_contract_export_field_catalog(self):
+        """Return selectable contract export fields without exposing SQL internals."""
+        return [
+            {
+                'key': field['key'],
+                'label': field['label'],
+                'default': field['default'],
+            }
+            for field in CONTRACT_EXPORT_FIELDS
+        ]
+
+    def build_contract_export_preview(self, selected_fields, filters=None, rollup_options=None):
+        """Build a contract summary export preview from selected fields and filters.
+
+        The first export center version intentionally keeps the rollup options
+        conservative and aligned with refresh_contract_rollups().
+        """
+        del rollup_options
+        self.refresh_contract_rollups()
+
+        selected_fields = list(selected_fields or [])
+        field_map = {field['key']: field for field in CONTRACT_EXPORT_FIELDS}
+        unknown_fields = [key for key in selected_fields if key not in field_map]
+        if unknown_fields:
+            raise ValueError(f'未知导出字段: {", ".join(unknown_fields)}')
+        if not selected_fields:
+            raise ValueError('请至少选择一个导出字段')
+
+        select_parts = [
+            f'{field_map[key]["expr"]} AS {key}'
+            for key in selected_fields
+        ]
+        where_parts = []
+        params = []
+        filters = filters or {}
+
+        contract_keyword = str(filters.get('contract_keyword') or '').strip()
+        if contract_keyword:
+            where_parts.append('(c.contract_no LIKE ? OR c.contract_name LIKE ?)')
+            like = f'%{contract_keyword}%'
+            params.extend([like, like])
+
+        project_keyword = str(filters.get('project_keyword') or '').strip()
+        if project_keyword:
+            where_parts.append('(p.project_name LIKE ? OR COALESCE(p.period_name, "") LIKE ?)')
+            like = f'%{project_keyword}%'
+            params.extend([like, like])
+
+        project_name = str(filters.get('project_name') or '').strip()
+        if project_name:
+            where_parts.append('p.project_name = ?')
+            params.append(project_name)
+
+        project_period_id = filters.get('project_period_id')
+        if project_period_id not in (None, '', 'all'):
+            where_parts.append('p.project_period_id = ?')
+            params.append(int(project_period_id))
+
+        sign_date_from = str(filters.get('sign_date_from') or '').strip()
+        sign_date_to = str(filters.get('sign_date_to') or '').strip()
+        try:
+            parsed_date_from = date.fromisoformat(sign_date_from) if sign_date_from else None
+            parsed_date_to = date.fromisoformat(sign_date_to) if sign_date_to else None
+        except ValueError as exc:
+            raise ValueError('签约日期格式应为 YYYY-MM-DD') from exc
+        if parsed_date_from and parsed_date_to and parsed_date_from > parsed_date_to:
+            raise ValueError('签约日期起始日期不能晚于结束日期')
+        if sign_date_from:
+            where_parts.append('date(c.sign_date) >= date(?)')
+            params.append(sign_date_from)
+        if sign_date_to:
+            where_parts.append('date(c.sign_date) <= date(?)')
+            params.append(sign_date_to)
+
+        is_cross_period = filters.get('is_cross_period')
+        if is_cross_period not in (None, '', 'all'):
+            where_parts.append('COALESCE(c.is_cross_period, 0) = ?')
+            params.append(int(is_cross_period))
+
+        performance_status = filters.get('performance_status')
+        if performance_status not in (None, '', 'all'):
+            where_parts.append('c.performance_status = ?')
+            params.append(int(performance_status))
+
+        settlement_status = filters.get('settlement_status')
+        if settlement_status not in (None, '', 'all'):
+            where_parts.append('c.settlement_status = ?')
+            params.append(int(settlement_status))
+
+        where_sql = f'WHERE {" AND ".join(where_parts)}' if where_parts else ''
+        rows = self.execute_query(
+            f'''
+            SELECT {", ".join(select_parts)}
+            FROM contract_master c
+            JOIN project_period p ON p.project_period_id = c.project_period_id
+            {where_sql}
+            ORDER BY c.contract_id DESC
+            ''',
+            tuple(params),
+        )
+        fields = [
+            {
+                'key': field_map[key]['key'],
+                'label': field_map[key]['label'],
+                'default': field_map[key]['default'],
+            }
+            for key in selected_fields
+        ]
+        return {'fields': fields, 'rows': rows}
 
 
 db = DatabaseManager()

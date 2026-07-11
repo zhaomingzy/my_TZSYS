@@ -145,6 +145,38 @@ class ContractRollupTest(unittest.TestCase):
         self.assertEqual(float(row['output_amount_confirmed']), 150)
         self.assertEqual(float(row['paid_amount']), 80)
 
+    def test_contract_detail_exposes_downstream_amounts_for_read_only_master_view(self):
+        self.db.execute_write(
+            '''INSERT INTO contract_supplement
+               (contract_id, project_period_id, supplement_amount, affects_origin_amount, status)
+               VALUES (?, ?, ?, ?, ?)''',
+            (self.contract_id, self.period_id, 100, 1, 1),
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_change
+               (contract_id, project_period_id, change_amount, approval_status)
+               VALUES (?, ?, ?, ?)''',
+            (self.contract_id, self.period_id, 25, 2),
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_payment
+               (contract_id, project_period_id, current_application_amount,
+                current_confirmed_output_amount, payment_status)
+               VALUES (?, ?, ?, ?, ?)''',
+            (self.contract_id, self.period_id, 90, 120, 2),
+        )
+        self.db.refresh_contract_rollups(self.contract_id)
+
+        detail = self.db.get_contract_detail(self.contract_id)
+
+        self.assertEqual(detail['project_name'], 'Rollup Project')
+        self.assertEqual(float(detail['supplement_amount']), 100)
+        self.assertEqual(float(detail['change_amount']), 25)
+        self.assertEqual(float(detail['application_amount']), 90)
+        self.assertEqual(float(detail['contract_amount_dynamic']), 1125)
+        self.assertEqual(float(detail['output_amount_confirmed']), 120)
+        self.assertEqual(float(detail['paid_amount']), 90)
+
     def test_search_contracts_matches_contract_and_period_fields(self):
         self.db.refresh_contract_rollups(self.contract_id)
 
@@ -152,6 +184,129 @@ class ContractRollupTest(unittest.TestCase):
         self.assertEqual(len(self.db.search_contracts('Rollup Project')), 1)
         self.assertEqual(len(self.db.search_contracts('Phase A')), 1)
         self.assertEqual(self.db.search_contracts('not-found'), [])
+
+    def test_contract_export_preview_respects_field_order_and_filters(self):
+        other_period_id = self.db.execute_write(
+            '''
+            INSERT INTO project_period (project_name, period_name, project_period_code)
+            VALUES (?, ?, ?)
+            ''',
+            ('Other Project', 'Phase B', 'OP-B'),
+        )
+        self.db.execute_write(
+            '''
+            INSERT INTO contract_master (
+                project_period_id, contract_no, contract_name, contract_amount_origin,
+                is_cross_period, performance_status, settlement_status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''',
+            (other_period_id, 'HT-OTHER-001', 'Other Contract', 2000, 1, 1, 2),
+        )
+
+        preview = self.db.build_contract_export_preview(
+            ['contract_name', 'contract_no', 'project_name'],
+            {
+                'contract_keyword': 'ROLL',
+                'project_keyword': 'Project',
+                'is_cross_period': '0',
+                'performance_status': '0',
+                'settlement_status': '0',
+            },
+        )
+
+        self.assertEqual(
+            [field['key'] for field in preview['fields']],
+            ['contract_name', 'contract_no', 'project_name'],
+        )
+        self.assertEqual(len(preview['rows']), 1)
+        self.assertEqual(list(preview['rows'][0].keys()), ['contract_name', 'contract_no', 'project_name'])
+        self.assertEqual(preview['rows'][0]['contract_no'], 'HT-ROLL-001')
+
+    def test_contract_export_preview_uses_refreshed_rollup_fields(self):
+        self.db.execute_write(
+            '''
+            INSERT INTO contract_supplement (
+                contract_id, project_period_id, supplement_amount,
+                affects_origin_amount, status
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ''',
+            (self.contract_id, self.period_id, 100, 1, 1),
+        )
+        self.db.execute_write(
+            '''
+            INSERT INTO contract_change (
+                contract_id, project_period_id, change_amount, approval_status
+            )
+            VALUES (?, ?, ?, ?)
+            ''',
+            (self.contract_id, self.period_id, 25, 2),
+        )
+
+        preview = self.db.build_contract_export_preview(
+            ['contract_no', 'contract_amount_dynamic'],
+            {'contract_keyword': 'HT-ROLL'},
+        )
+
+        self.assertEqual(len(preview['rows']), 1)
+        self.assertEqual(float(preview['rows'][0]['contract_amount_dynamic']), 1125)
+
+    def test_contract_export_preview_filters_by_project_period_and_sign_date(self):
+        self.db.execute_write(
+            'UPDATE contract_master SET sign_date = ? WHERE contract_id = ?',
+            ('2025-03-15', self.contract_id),
+        )
+        other_period_id = self.db.execute_write(
+            '''
+            INSERT INTO project_period (project_name, period_name, project_period_code)
+            VALUES (?, ?, ?)
+            ''',
+            ('Rollup Project', 'Phase B', 'RP-B'),
+        )
+        self.db.execute_write(
+            '''
+            INSERT INTO contract_master (
+                project_period_id, contract_no, contract_name,
+                contract_amount_origin, sign_date
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ''',
+            (other_period_id, 'HT-ROLL-002', 'Later Contract', 2000, '2025-04-01'),
+        )
+
+        preview = self.db.build_contract_export_preview(
+            ['contract_no', 'sign_date'],
+            {
+                'project_name': 'Rollup Project',
+                'project_period_id': self.period_id,
+                'sign_date_from': '2025-03-01',
+                'sign_date_to': '2025-03-31',
+            },
+        )
+
+        self.assertEqual(len(preview['rows']), 1)
+        self.assertEqual(preview['rows'][0]['contract_no'], 'HT-ROLL-001')
+
+    def test_contract_export_preview_validates_sign_date_range(self):
+        with self.assertRaisesRegex(ValueError, 'YYYY-MM-DD'):
+            self.db.build_contract_export_preview(
+                ['contract_no'],
+                {'sign_date_from': '2025/03/01'},
+            )
+
+        with self.assertRaisesRegex(ValueError, '起始日期'):
+            self.db.build_contract_export_preview(
+                ['contract_no'],
+                {'sign_date_from': '2025-04-01', 'sign_date_to': '2025-03-01'},
+            )
+
+    def test_contract_export_preview_rejects_invalid_or_empty_fields(self):
+        with self.assertRaises(ValueError):
+            self.db.build_contract_export_preview([], {})
+
+        with self.assertRaises(ValueError):
+            self.db.build_contract_export_preview(['contract_no', 'bad_field'], {})
 
 
 if __name__ == '__main__':
