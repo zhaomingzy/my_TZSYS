@@ -1506,7 +1506,9 @@ class ContractMasterView:
         self.update_review_actions(row)
 
     def update_review_actions(self, row):
-        if row.get('data_source') == 2:
+        # Only contracts still marked for review expose review state actions.
+        # Manual and already-completed records must not show stale OCR controls.
+        if row.get('ocr_review_status') == 0:
             self.review_actions.grid()
         else:
             self.review_actions.grid_remove()

@@ -15,6 +15,7 @@ from src.views.contract_cross_view import (
     ensure_all_cross_master_records,
     ensure_cross_master_record,
     get_allocation_warning_text,
+    get_allocation_field_summaries,
     get_cross_allocations,
     get_cross_master_rows,
     get_cross_project_allocation_label,
@@ -74,6 +75,52 @@ class CrossContractDbTest(unittest.TestCase):
         self.assertEqual(rows[0]['contract_id'], contract_id)
         self.assertEqual(rows[0]['project_period_id'], self.period_1)
         self.assertEqual(float(rows[0]['origin_contract_amount']), 1000)
+
+    def test_master_rows_expose_original_contract_amounts_not_allocation_totals(self):
+        contract_id = self.insert_contract()
+        cross_master_id = ensure_cross_master_record(self.db, contract_id)
+        for field_key in ('supplement', 'change', 'settlement', 'application', 'confirmed_output', 'paid'):
+            self.db.set_cross_allocation_mode(cross_master_id, field_key, 'manual')
+        self.db.execute_write(
+            'INSERT INTO contract_supplement (contract_id, project_period_id, supplement_amount) VALUES (?, ?, ?)',
+            (contract_id, self.period_1, 20),
+        )
+        self.db.execute_write(
+            'INSERT INTO contract_change (contract_id, project_period_id, change_amount) VALUES (?, ?, ?)',
+            (contract_id, self.period_1, -5),
+        )
+        self.db.execute_write(
+            'INSERT INTO contract_settlement (contract_id, project_period_id, settlement_amount) VALUES (?, ?, ?)',
+            (contract_id, self.period_1, 40),
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_payment
+               (contract_id, project_period_id, current_application_amount, current_confirmed_output_amount)
+               VALUES (?, ?, ?, ?)''',
+            (contract_id, self.period_1, 50, 45),
+        )
+        self.db.refresh_contract_rollups()
+        save_cross_allocation(
+            self.db, cross_master_id, self.period_1, 60, 600,
+            manual_values={
+                'supplement': 10,
+                'change': -2,
+                'settlement': 12,
+                'application': 14,
+                'confirmed_output': 15,
+                'paid': 16,
+            },
+        )
+
+        row = get_cross_master_rows(self.db)[0]
+        self.assertEqual(float(row['origin_contract_amount']), 1000)
+        self.assertEqual(float(row['supplement_amount']), 20)
+        self.assertEqual(float(row['change_amount']), -5)
+        self.assertEqual(float(row['dynamic_contract_amount']), 1015)
+        self.assertEqual(float(row['settlement_amount']), 40)
+        self.assertEqual(float(row['application_amount']), 50)
+        self.assertEqual(float(row['output_amount_confirmed']), 45)
+        self.assertEqual(float(row['paid_amount']), 50)
 
     def test_same_contract_cannot_generate_duplicate_cross_master(self):
         contract_id = self.insert_contract()
@@ -182,6 +229,56 @@ class CrossContractDbTest(unittest.TestCase):
             get_allocation_warning_text(['原始金额', '结算金额']),
             '未分摊完成：原始金额、结算金额',
         )
+
+    def test_field_summaries_report_remaining_manual_amounts_and_auto_mode(self):
+        contract_id = self.insert_contract()
+        cross_master_id = ensure_cross_master_record(self.db, contract_id)
+        allocation_id, _ = save_cross_allocation(
+            self.db, cross_master_id, self.period_1, 60, 600
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_supplement
+               (contract_id, project_period_id, supplement_amount) VALUES (?, ?, ?)''',
+            (contract_id, self.period_1, 200),
+        )
+        self.db.set_cross_allocation_mode(cross_master_id, 'supplement', 'manual')
+        save_cross_allocation(
+            self.db, cross_master_id, self.period_1, 60, 600,
+            allocation_id=allocation_id, manual_values={'supplement': 100},
+        )
+
+        summaries = {row['key']: row for row in get_allocation_field_summaries(self.db, cross_master_id)}
+        self.assertEqual(summaries['origin']['total'], 1000)
+        self.assertEqual(summaries['origin']['allocated'], 600)
+        self.assertEqual(summaries['origin']['remaining'], 400)
+        self.assertFalse(summaries['origin']['complete'])
+        self.assertEqual(summaries['supplement']['total'], 200)
+        self.assertEqual(summaries['supplement']['allocated'], 100)
+        self.assertEqual(summaries['supplement']['remaining'], 100)
+        self.assertFalse(summaries['supplement']['complete'])
+
+        self.db.set_cross_allocation_mode(cross_master_id, 'supplement', 'ratio')
+        summaries = {row['key']: row for row in get_allocation_field_summaries(self.db, cross_master_id)}
+        self.assertEqual(summaries['supplement']['allocated'], 120)
+        self.assertFalse(summaries['supplement']['complete'])
+
+        draft_rows = [dict(row) for row in get_cross_allocations(self.db, cross_master_id)]
+        draft_rows[0]['allocation_ratio'] = 100
+        draft_summaries = {
+            row['key']: row for row in get_allocation_field_summaries(
+                self.db,
+                cross_master_id,
+                allocations=draft_rows,
+                modes=self.db.get_cross_allocation_modes(cross_master_id),
+            )
+        }
+        self.assertEqual(draft_summaries['supplement']['allocated'], 200)
+        self.assertTrue(draft_summaries['supplement']['complete'])
+
+        save_cross_allocation(self.db, cross_master_id, self.period_2, 40, 400)
+        summaries = {row['key']: row for row in get_allocation_field_summaries(self.db, cross_master_id)}
+        self.assertEqual(summaries['supplement']['allocated'], 200)
+        self.assertTrue(summaries['supplement']['complete'])
 
     def test_delete_and_foreign_key_behavior(self):
         contract_id = self.insert_contract()

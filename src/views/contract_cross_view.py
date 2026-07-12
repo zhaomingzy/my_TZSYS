@@ -201,17 +201,34 @@ def get_cross_master_rows(database):
             m.contract_name,
             p.project_name,
             p.period_name,
-            m.origin_contract_amount,
-            m.dynamic_contract_amount,
+            c.contract_amount_origin AS origin_contract_amount,
+            COALESCE(s.supplement_amount, 0) AS supplement_amount,
+            COALESCE(ch.change_amount, 0) AS change_amount,
+            c.contract_amount_dynamic AS dynamic_contract_amount,
+            c.settlement_amount,
+            COALESCE(pay.application_amount, 0) AS application_amount,
+            c.output_amount_confirmed,
+            c.paid_amount,
             m.settlement_status,
             COUNT(a.allocation_id) AS allocation_count,
             COALESCE(SUM(a.allocation_ratio), 0) AS allocation_ratio_total,
-            COALESCE(SUM(a.allocated_origin_amount), 0) AS allocated_origin_total,
             m.updated_at
         FROM contract_cross_master m
         JOIN contract_master c ON c.contract_id = m.contract_id
         JOIN project_period p ON p.project_period_id = m.project_period_id
         LEFT JOIN contract_cross_allocation a ON a.cross_master_id = m.cross_master_id
+        LEFT JOIN (
+            SELECT contract_id, SUM(supplement_amount) AS supplement_amount
+            FROM contract_supplement GROUP BY contract_id
+        ) s ON s.contract_id = c.contract_id
+        LEFT JOIN (
+            SELECT contract_id, SUM(change_amount) AS change_amount
+            FROM contract_change GROUP BY contract_id
+        ) ch ON ch.contract_id = c.contract_id
+        LEFT JOIN (
+            SELECT contract_id, SUM(current_application_amount) AS application_amount
+            FROM contract_payment GROUP BY contract_id
+        ) pay ON pay.contract_id = c.contract_id
         WHERE COALESCE(c.is_cross_period, 0) = 1
         GROUP BY m.cross_master_id
         ORDER BY m.cross_master_id DESC
@@ -427,6 +444,52 @@ MODE_FIELD_LABELS = {
     'paid': '已付款金额',
 }
 
+ALLOCATION_FIELD_CONFIG = {
+    'origin': ('原始金额', 'allocated_origin_amount', 'origin_contract_amount'),
+    'supplement': ('补充金额', 'allocated_supplement_amount', 'supplement_amount'),
+    'change': ('变更金额', 'allocated_change_amount', 'change_amount'),
+    'settlement': ('结算金额', 'allocated_settlement_amount', 'settlement_amount'),
+    'application': ('申报金额', 'allocated_output_amount', 'application_amount'),
+    'confirmed_output': ('确认产值', 'allocated_confirmed_output_amount', 'output_amount_confirmed'),
+    'paid': ('已付款金额', 'allocated_paid_amount', 'paid_amount'),
+}
+
+
+def get_allocation_field_summaries(database, cross_master_id, allocations=None, modes=None):
+    """Return allocation totals and remaining amounts for every business field."""
+    master = get_cross_master(database, cross_master_id)
+    if not master:
+        return []
+    detail = database.get_contract_detail(master['contract_id']) or {}
+    allocations = allocations if allocations is not None else get_cross_allocations(database, cross_master_id)
+    modes = modes if modes is not None else database.get_cross_allocation_modes(cross_master_id)
+    summaries = []
+    for key, (label, column, source_key) in ALLOCATION_FIELD_CONFIG.items():
+        source = master if key == 'origin' else detail
+        total = float(source[source_key] or 0)
+        mode = 'manual' if key == 'origin' else modes.get(key, 'ratio')
+        if mode == 'ratio':
+            # The editor may be validating unsaved origin-ratio changes. Use
+            # the draft ratios here because automatic amounts are recalculated
+            # from them immediately after the save.
+            allocated = total * sum(
+                float(row['allocation_ratio'] or 0) for row in allocations
+            ) / 100
+        else:
+            allocated = sum(float(row[column] or 0) for row in allocations)
+        complete = abs(allocated - total) < 0.01
+        summaries.append({
+            'key': key,
+            'label': label,
+            'column': column,
+            'total': total,
+            'allocated': allocated,
+            'remaining': total - allocated,
+            'complete': complete,
+            'mode': mode,
+        })
+    return summaries
+
 
 def get_incomplete_allocation_labels(completion):
     return [
@@ -442,32 +505,10 @@ def get_allocation_warning_text(incomplete_labels):
 
 
 def get_allocation_completion(database, cross_master_id):
-    master = get_cross_master(database, cross_master_id)
-    if not master:
-        return {}
-    detail = database.get_contract_detail(master['contract_id']) or {}
-    allocations = get_cross_allocations(database, cross_master_id)
-    modes = database.get_cross_allocation_modes(cross_master_id)
-    checks = {'origin': ('allocated_origin_amount', float(master['origin_contract_amount'] or 0))}
-    checks.update({
-        key: (column, float(detail.get(source_key) or 0))
-        for key, (column, source_key) in {
-            'supplement': ('allocated_supplement_amount', 'supplement_amount'),
-            'change': ('allocated_change_amount', 'change_amount'),
-            'settlement': ('allocated_settlement_amount', 'settlement_amount'),
-            'application': ('allocated_output_amount', 'application_amount'),
-            'confirmed_output': ('allocated_confirmed_output_amount', 'output_amount_confirmed'),
-            'paid': ('allocated_paid_amount', 'paid_amount'),
-        }.items()
-    })
-    result = {}
-    for key, (column, source_amount) in checks.items():
-        if key != 'origin' and modes.get(key, 'ratio') != 'manual':
-            result[key] = True
-            continue
-        allocated_total = sum(float(row[column] or 0) for row in allocations)
-        result[key] = abs(allocated_total - source_amount) < 0.01
-    return result
+    return {
+        row['key']: row['complete']
+        for row in get_allocation_field_summaries(database, cross_master_id)
+    }
 
 
 class TreeviewCellTooltip:
@@ -693,6 +734,348 @@ class AllocationDialog:
             self._syncing = False
 
 
+class IncompleteFieldsAllocationDialog:
+    """Batch editor that keeps allocation changes as drafts until Save is pressed."""
+    def __init__(self, parent, database, cross_master_id, manage_all=False):
+        self.database = database
+        self.cross_master_id = cross_master_id
+        self.manage_all = manage_all
+        self.master = get_cross_master(database, cross_master_id)
+        self.modes = database.get_cross_allocation_modes(cross_master_id)
+        self.rows = [dict(row) for row in get_cross_allocations(database, cross_master_id)]
+        self.deleted_allocation_ids = []
+        self.period_options = database.get_project_period_options(include_inactive=True)
+        summaries = get_allocation_field_summaries(database, cross_master_id)
+        self.field_keys = (
+            [row['key'] for row in summaries]
+            if manage_all else [
+                row['key'] for row in summaries
+                if row['key'] != 'origin' and row['mode'] == 'manual' and not row['complete']
+            ]
+        )
+        self.current_field_key = self.field_keys[0] if self.field_keys else None
+        self.detail_vars = {}
+        self._refreshing = False
+        self.result = False
+
+        self.dialog = tk.Toplevel(parent)
+        self.dialog.title('编辑分摊' if manage_all else '未完成字段分摊')
+        self.dialog.geometry('960x680')
+        self.dialog.minsize(820, 560)
+        self.dialog.transient(parent)
+        self.dialog.grab_set()
+        self._setup_ui()
+        self.refresh_fields()
+        self.dialog.wait_window()
+
+    def _setup_ui(self):
+        frame = ttk.Frame(self.dialog, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        title = '编辑分摊' if self.manage_all else '未完成字段分摊'
+        description = (
+            '原始金额用于维护分摊项目分期；业务字段可在此设置手工或按原始比例自动分摊。'
+            if self.manage_all else '仅显示尚未完成的手工分摊字段；请在已固化的项目分期范围内补录金额。'
+        )
+        ttk.Label(frame, text=title, font=('Microsoft YaHei', 12, 'bold')).pack(anchor=tk.W)
+        ttk.Label(frame, text=description).pack(anchor=tk.W, pady=(2, 8))
+
+        fields_frame = ttk.LabelFrame(frame, text='全部分摊字段' if self.manage_all else '未完成手工字段', padding=5)
+        fields_frame.pack(fill=tk.X)
+        columns = ('field', 'total', 'allocated', 'remaining', 'status', 'mode')
+        headers = ('字段', '合同总额', '已分摊', '剩余未分摊', '状态', '分摊模式')
+        self.field_tree = ttk.Treeview(fields_frame, columns=columns, show='headings', height=6)
+        self.field_tree.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        for column, header in zip(columns, headers):
+            self.field_tree.heading(column, text=header)
+            self.field_tree.column(column, width=130, anchor=tk.W)
+        self.field_tree.column('field', width=110)
+        self.field_tree.column('status', width=90)
+        self.field_tree.column('mode', width=130)
+        self.field_tree.bind('<<TreeviewSelect>>', self.on_field_select)
+
+        mode_bar = ttk.Frame(frame)
+        mode_bar.pack(fill=tk.X, pady=(8, 4))
+        self.selected_field_text = tk.StringVar(value='')
+        ttk.Label(mode_bar, textvariable=self.selected_field_text, font=('Microsoft YaHei', 10, 'bold')).pack(side=tk.LEFT)
+        ttk.Label(mode_bar, text='分摊模式').pack(side=tk.RIGHT, padx=(0, 5))
+        self.mode_var = tk.StringVar()
+        self.mode_combo = ttk.Combobox(
+            mode_bar, textvariable=self.mode_var, values=('手工分摊', '按原始比例自动分摊'),
+            state='readonly', width=20,
+        )
+        self.mode_combo.pack(side=tk.RIGHT)
+        self.mode_combo.bind('<<ComboboxSelected>>', self.on_mode_changed)
+
+        self.detail_frame = ttk.LabelFrame(frame, text='目标项目分期', padding=5)
+        self.detail_frame.pack(fill=tk.BOTH, expand=True, pady=(2, 0))
+        detail_header = ttk.Frame(self.detail_frame)
+        detail_header.pack(fill=tk.X)
+        self.detail_summary = tk.StringVar(value='')
+        ttk.Label(detail_header, textvariable=self.detail_summary).pack(side=tk.LEFT)
+        if self.manage_all:
+            ttk.Button(detail_header, text='+ 新增项目分期', command=self.on_add_draft).pack(side=tk.RIGHT)
+        self.detail_body = ttk.Frame(self.detail_frame)
+        self.detail_body.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(buttons, text='取消', command=self.dialog.destroy).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(buttons, text='保存', command=self.on_save).pack(side=tk.RIGHT, padx=4)
+
+    def _summaries(self):
+        return get_allocation_field_summaries(
+            self.database, self.cross_master_id, self.rows, self.modes
+        )
+
+    def _summary(self, key):
+        return next(row for row in self._summaries() if row['key'] == key)
+
+    def refresh_fields(self):
+        selected = self.current_field_key
+        self._refreshing = True
+        for item in self.field_tree.get_children():
+            self.field_tree.delete(item)
+        for summary in self._summaries():
+            if summary['key'] not in self.field_keys:
+                continue
+            mode_text = '基础分摊' if summary['key'] == 'origin' else (
+                '手工分摊' if summary['mode'] == 'manual' else '按原始比例自动分摊'
+            )
+            self.field_tree.insert(
+                '', tk.END, iid=summary['key'],
+                values=(summary['label'], format_money(summary['total']), format_money(summary['allocated']),
+                        format_money(summary['remaining']), '已完成' if summary['complete'] else '未完成', mode_text),
+            )
+        if selected and self.field_tree.exists(selected):
+            self.field_tree.selection_set(selected)
+            self.field_tree.focus(selected)
+        elif self.field_keys:
+            self.current_field_key = self.field_keys[0]
+            self.field_tree.selection_set(self.current_field_key)
+        self._refreshing = False
+        self.refresh_detail()
+
+    def on_field_select(self, event=None):
+        if self._refreshing:
+            return
+        selection = self.field_tree.selection()
+        if not selection:
+            return
+        # refresh_fields() reselects the active row. Tk emits the selection
+        # event after that refresh, so ignore the no-op event to avoid a loop.
+        if selection[0] == self.current_field_key:
+            return
+        # Values are committed on entry focus-out and once again at Save time.
+        # Do not refresh the field tree here: that would emit another select
+        # event while the user is changing rows.
+        self.current_field_key = selection[0]
+        self.refresh_detail()
+
+    def refresh_detail(self):
+        for widget in self.detail_body.winfo_children():
+            widget.destroy()
+        self.detail_vars = {}
+        if not self.current_field_key:
+            self.selected_field_text.set('没有需要补齐的字段')
+            self.mode_combo.configure(state='disabled')
+            return
+        summary = self._summary(self.current_field_key)
+        is_origin = summary['key'] == 'origin'
+        is_manual = summary['mode'] == 'manual'
+        self.selected_field_text.set(f'当前字段：{summary["label"]}')
+        self.detail_summary.set(
+            f'总额 {format_money(summary["total"])}，已分摊 {format_money(summary["allocated"])}，'
+            f'当前剩余 {format_money(summary["remaining"])}'
+        )
+        if is_origin:
+            self.mode_var.set('基础分摊')
+            self.mode_combo.configure(state='disabled')
+            headers = ('目标项目分期', '分摊比例(%)', '原始分摊金额')
+        else:
+            self.mode_var.set('手工分摊' if is_manual else '按原始比例自动分摊')
+            self.mode_combo.configure(state='readonly' if self.manage_all else 'disabled')
+            headers = ('目标项目分期', f'{summary["label"]}分摊金额')
+        for column, header in enumerate(headers):
+            ttk.Label(self.detail_body, text=header).grid(row=0, column=column, sticky=tk.W, padx=4, pady=3)
+        for index, row in enumerate(self.rows, start=1):
+            ttk.Label(self.detail_body, text=self._row_label(row)).grid(row=index, column=0, sticky=tk.W, padx=4, pady=3)
+            if is_origin:
+                ratio_var = tk.StringVar(value=f'{float(row["allocation_ratio"] or 0):.4f}')
+                amount_var = tk.StringVar(value=f'{float(row["allocated_origin_amount"] or 0):.2f}')
+                self.detail_vars[(index - 1, 'ratio')] = ratio_var
+                self.detail_vars[(index - 1, 'amount')] = amount_var
+                ratio_entry = ttk.Entry(self.detail_body, textvariable=ratio_var, width=18)
+                amount_entry = ttk.Entry(self.detail_body, textvariable=amount_var, width=20)
+                ratio_entry.grid(row=index, column=1, sticky=tk.EW, padx=4, pady=3)
+                amount_entry.grid(row=index, column=2, sticky=tk.EW, padx=4, pady=3)
+                ratio_entry.bind('<FocusOut>', lambda _event, row_index=index - 1: self.sync_origin_row(row_index, 'ratio'))
+                amount_entry.bind('<FocusOut>', lambda _event, row_index=index - 1: self.sync_origin_row(row_index, 'amount'))
+                if self.manage_all:
+                    ttk.Button(
+                        self.detail_body, text='移除',
+                        command=lambda row_index=index - 1: self.on_remove_draft(row_index),
+                    ).grid(row=index, column=3, padx=4, pady=3)
+            elif is_manual:
+                variable = tk.StringVar(value=f'{float(row[summary["column"]] or 0):.2f}')
+                self.detail_vars[(index - 1, 'amount')] = variable
+                entry = ttk.Entry(self.detail_body, textvariable=variable, width=22)
+                entry.grid(row=index, column=1, sticky=tk.EW, padx=4, pady=3)
+                entry.bind('<FocusOut>', lambda _event, row_index=index - 1: self.update_manual_row(row_index))
+            else:
+                preview = float(row['allocation_ratio'] or 0) * summary['total'] / 100
+                ttk.Label(self.detail_body, text=f'{format_money(preview)}（按 {format_ratio(row["allocation_ratio"])}）').grid(
+                    row=index, column=1, sticky=tk.W, padx=4, pady=3
+                )
+        for column in range(len(headers) + (1 if is_origin and self.manage_all else 0)):
+            self.detail_body.columnconfigure(column, weight=1 if column == 0 else 0)
+
+    def _row_label(self, row):
+        label = row.get('project_period_label')
+        if label:
+            return label
+        label = row['project_name']
+        if row.get('period_name'):
+            label = f'{label} / {row["period_name"]}'
+        if row.get('project_period_code'):
+            label = f'{label} [{row["project_period_code"]}]'
+        return label
+
+    def sync_origin_row(self, row_index, changed, refresh_ui=True):
+        try:
+            row = self.rows[row_index]
+            if changed == 'ratio':
+                ratio = parse_non_negative_decimal(self.detail_vars[(row_index, 'ratio')].get(), '分摊比例')
+                row['allocation_ratio'] = ratio
+                row['allocated_origin_amount'] = self.master['origin_contract_amount'] * ratio / 100
+                row['origin_input_mode'] = 'ratio'
+                self.detail_vars[(row_index, 'amount')].set(f'{row["allocated_origin_amount"]:.2f}')
+            else:
+                amount = parse_non_negative_decimal(self.detail_vars[(row_index, 'amount')].get(), '原始分摊金额')
+                row['allocated_origin_amount'] = amount
+                row['allocation_ratio'] = amount / self.master['origin_contract_amount'] * 100 if self.master['origin_contract_amount'] else 0
+                row['origin_input_mode'] = 'amount'
+                self.detail_vars[(row_index, 'ratio')].set(f'{row["allocation_ratio"]:.4f}')
+            if refresh_ui:
+                self.refresh_fields()
+        except ValueError as exc:
+            messagebox.showerror('校验失败', str(exc), parent=self.dialog)
+
+    def update_manual_row(self, row_index, refresh_ui=True):
+        try:
+            summary = self._summary(self.current_field_key)
+            parser = parse_decimal if self.current_field_key == 'change' else parse_non_negative_decimal
+            self.rows[row_index][summary['column']] = parser(
+                self.detail_vars[(row_index, 'amount')].get(), f'{summary["label"]}分摊金额'
+            )
+            if refresh_ui:
+                self.refresh_fields()
+        except ValueError as exc:
+            messagebox.showerror('校验失败', str(exc), parent=self.dialog)
+
+    def commit_detail_values(self):
+        if not self.current_field_key:
+            return True
+        try:
+            summary = self._summary(self.current_field_key)
+            if self.current_field_key == 'origin':
+                for index in range(len(self.rows)):
+                    self.sync_origin_row(index, 'amount', refresh_ui=False)
+            elif summary['mode'] == 'manual':
+                for index in range(len(self.rows)):
+                    self.update_manual_row(index, refresh_ui=False)
+            self.refresh_fields()
+            return True
+        except ValueError:
+            return False
+
+    def on_mode_changed(self, event=None):
+        if not self.manage_all or not self.current_field_key or self.current_field_key == 'origin':
+            return
+        self.modes[self.current_field_key] = 'manual' if self.mode_var.get() == '手工分摊' else 'ratio'
+        self.refresh_fields()
+
+    def on_add_draft(self):
+        used_periods = {row['project_period_id'] for row in self.rows}
+        options = [option for option in self.period_options if option['id'] not in used_periods]
+        if not options:
+            messagebox.showwarning('提示', '没有可新增的目标项目分期', parent=self.dialog)
+            return
+        origin_summary = self._summary('origin')
+        dialog = AllocationDialog(
+            self.dialog, '新增分摊条目', options,
+            initial={
+                'allocation_ratio': f'{max(0, 100 - sum(float(row["allocation_ratio"] or 0) for row in self.rows)):.4f}',
+                'allocated_origin_amount': f'{max(0, origin_summary["remaining"]):.2f}',
+                'origin_input_mode': 'amount',
+            },
+            origin_amount=self.master['origin_contract_amount'], modes=self.modes,
+        )
+        if not dialog.result:
+            return
+        value = dialog.result
+        option = next(item for item in options if item['id'] == value['project_period_id'])
+        row = {
+            'allocation_id': None,
+            'project_period_id': option['id'],
+            'project_period_label': option['label'],
+            'allocation_ratio': parse_non_negative_decimal(value['allocation_ratio'], '分摊比例'),
+            'allocated_origin_amount': parse_non_negative_decimal(value['allocated_origin_amount'], '原始分摊金额'),
+            'origin_input_mode': value['origin_input_mode'],
+        }
+        for _, column, _ in ALLOCATION_FIELD_CONFIG.values():
+            row.setdefault(column, 0)
+        for key, amount in value['manual_values'].items():
+            row[ALLOCATION_FIELD_CONFIG[key][1]] = parse_decimal(amount, f'{MODE_FIELD_LABELS[key]}分摊金额') if key == 'change' else parse_non_negative_decimal(amount, f'{MODE_FIELD_LABELS[key]}分摊金额')
+        self.rows.append(row)
+        self.refresh_fields()
+
+    def on_remove_draft(self, row_index):
+        row = self.rows[row_index]
+        if not messagebox.askyesno(
+            '确认移除', f'移除“{self._row_label(row)}”后，该分期的全部字段分摊都会删除。继续吗？',
+            parent=self.dialog,
+        ):
+            return
+        if row.get('allocation_id'):
+            self.deleted_allocation_ids.append(row['allocation_id'])
+        del self.rows[row_index]
+        self.refresh_fields()
+
+    def on_save(self):
+        if not self.commit_detail_values():
+            return
+        incomplete = [row for row in self._summaries() if not row['complete']]
+        if incomplete:
+            lines = '\n'.join(f'{row["label"]}：剩余 {format_money(row["remaining"])}' for row in incomplete)
+            if not messagebox.askyesno('分摊未完成', f'以下字段尚未完成分摊：\n{lines}\n\n仍要保存吗？', parent=self.dialog):
+                return
+        try:
+            if self.manage_all:
+                for key, mode in self.modes.items():
+                    self.database.set_cross_allocation_mode(self.cross_master_id, key, mode)
+            for allocation_id in self.deleted_allocation_ids:
+                delete_cross_allocation(self.database, allocation_id)
+            for row in self.rows:
+                manual_values = {
+                    key: row[config[1]]
+                    for key, config in ALLOCATION_FIELD_CONFIG.items()
+                    if key != 'origin' and self.modes.get(key) == 'manual'
+                }
+                save_cross_allocation(
+                    self.database, self.cross_master_id, row['project_period_id'],
+                    row['allocation_ratio'], row['allocated_origin_amount'],
+                    allocation_id=row.get('allocation_id'),
+                    origin_input_mode=row.get('origin_input_mode', 'amount'),
+                    manual_values=manual_values,
+                )
+            self.database.refresh_cross_allocation_rollups(self.master['contract_id'])
+        except ValueError as exc:
+            messagebox.showerror('校验失败', str(exc), parent=self.dialog)
+            return
+        self.result = True
+        self.dialog.destroy()
+
+
 class ContractCrossView:
     def __init__(self, parent):
         self.parent = parent
@@ -715,7 +1098,6 @@ class ContractCrossView:
             font=('Microsoft YaHei', 13, 'bold'),
         ).pack(side=tk.LEFT)
         ttk.Button(header, text='同步跨期合同', command=self.on_backfill).pack(side=tk.RIGHT, padx=2)
-        ttk.Button(header, text='刷新', command=self.refresh).pack(side=tk.RIGHT, padx=2)
 
         master_frame = ttk.LabelFrame(main, text='待分摊跨期合同', padding=5)
         master_frame.pack(fill=tk.BOTH, expand=True)
@@ -727,9 +1109,15 @@ class ContractCrossView:
             'main_period',
             'allocation_scope',
             'origin_amount',
+            'supplement_amount',
+            'change_amount',
+            'dynamic_amount',
+            'settlement_amount',
+            'application_amount',
+            'confirmed_output_amount',
+            'paid_amount',
             'allocation_count',
             'ratio_total',
-            'allocated_origin_total',
             'allocation_warning',
         )
         master_headers = (
@@ -738,10 +1126,16 @@ class ContractCrossView:
             '合同名称',
             '合同主属项目 / 虚拟分期',
             '分摊范围',
-            '原始金额',
+            '原始合同金额',
+            '补充金额',
+            '变更金额',
+            '动态合同金额',
+            '结算金额',
+            '申报金额',
+            '确认产值',
+            '已付款金额',
             '分摊条数',
             '比例合计',
-            '原始分摊合计',
             '分摊提示',
         )
         self.master_tree = ttk.Treeview(master_frame, columns=master_columns, show='headings', height=10)
@@ -776,10 +1170,8 @@ class ContractCrossView:
             text='分摊明细',
             font=('Microsoft YaHei', 11, 'bold'),
         ).pack(side=tk.LEFT)
-        ttk.Button(allocation_header, text='分摊模式', command=self.on_edit_allocation_modes).pack(side=tk.RIGHT, padx=2)
-        ttk.Button(allocation_header, text='删除分摊', command=self.on_delete_allocation).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(allocation_header, text='未完成字段分摊', command=self.on_allocate_incomplete_fields).pack(side=tk.RIGHT, padx=2)
         ttk.Button(allocation_header, text='编辑分摊', command=self.on_edit_allocation).pack(side=tk.RIGHT, padx=2)
-        ttk.Button(allocation_header, text='新增分摊', command=self.on_add_allocation).pack(side=tk.RIGHT, padx=2)
 
         allocation_frame = ttk.LabelFrame(main, text='选中合同的目标项目分期分摊', padding=5)
         allocation_frame.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
@@ -802,12 +1194,12 @@ class ContractCrossView:
             '分摊比例',
             '原始分摊金额',
             '补充分摊',
-            '变更分摊',
-            '动态金额',
-            '结算金额',
-            '产值金额',
-            '确认产值',
-            '已付金额',
+            '变更签证分摊',
+            '动态金额分摊',
+            '结算金额分摊',
+            '产值分摊',
+            '确认产值分摊',
+            '已付款分摊',
         )
         self.allocation_tree = ttk.Treeview(
             allocation_frame,
@@ -824,6 +1216,11 @@ class ContractCrossView:
         self.allocation_tree['displaycolumns'] = tuple(
             column for column in allocation_columns if column != 'allocation_id'
         )
+        self.allocation_tree.tag_configure(
+            'allocation_summary',
+            background='#EEF4F8',
+            font=('Microsoft YaHei', 9, 'bold'),
+        )
         allocation_scrollbar = ttk.Scrollbar(
             allocation_frame,
             orient=tk.VERTICAL,
@@ -832,8 +1229,6 @@ class ContractCrossView:
         allocation_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.allocation_tree.configure(yscrollcommand=allocation_scrollbar.set)
         add_horizontal_scrollbar(allocation_frame, self.allocation_tree)
-        self.allocation_tree.bind('<<TreeviewSelect>>', self.on_allocation_select)
-        self.allocation_tree.bind('<Double-1>', lambda event: self.on_edit_allocation())
 
         self.status_text = tk.StringVar(value='请选择一条跨期合同进行分摊分析')
         ttk.Label(main, textvariable=self.status_text).pack(fill=tk.X, pady=(8, 0), anchor=tk.W)
@@ -868,9 +1263,15 @@ class ContractCrossView:
                     project_period,
                     allocation_scope,
                     format_money(row['origin_contract_amount']),
+                    format_money(row['supplement_amount']),
+                    format_money(row['change_amount']),
+                    format_money(row['dynamic_contract_amount']),
+                    format_money(row['settlement_amount']),
+                    format_money(row['application_amount']),
+                    format_money(row['output_amount_confirmed']),
+                    format_money(row['paid_amount']),
                     row['allocation_count'],
                     format_ratio(row['allocation_ratio_total']),
-                    format_money(row['allocated_origin_total']),
                     warning,
                 ),
                 tags=('allocation_warning',) if warning else (),
@@ -916,9 +1317,22 @@ class ContractCrossView:
         completion = get_allocation_completion(db, cross_master_id)
         total_ratio = 0
         total_amount = 0
+        allocation_totals = {
+            column: 0.0 for column in (
+                'allocated_supplement_amount',
+                'allocated_change_amount',
+                'allocated_dynamic_amount',
+                'allocated_settlement_amount',
+                'allocated_output_amount',
+                'allocated_confirmed_output_amount',
+                'allocated_paid_amount',
+            )
+        }
         for row in rows:
             total_ratio += float(row['allocation_ratio'] or 0)
             total_amount += float(row['allocated_origin_amount'] or 0)
+            for column in allocation_totals:
+                allocation_totals[column] += float(row[column] or 0)
             project_period = row['project_name']
             if row['period_name']:
                 project_period = f'{project_period} / {row["period_name"]}'
@@ -945,15 +1359,38 @@ class ContractCrossView:
                 ),
             )
 
+        self.allocation_tree.insert(
+            '',
+            tk.END,
+            iid='allocation_summary',
+            values=(
+                '',
+                '分摊合计',
+                format_ratio(total_ratio),
+                format_money(total_amount),
+                format_money(allocation_totals['allocated_supplement_amount']),
+                format_money(allocation_totals['allocated_change_amount']),
+                format_money(allocation_totals['allocated_dynamic_amount']),
+                format_money(allocation_totals['allocated_settlement_amount']),
+                format_money(allocation_totals['allocated_output_amount']),
+                format_money(allocation_totals['allocated_confirmed_output_amount']),
+                format_money(allocation_totals['allocated_paid_amount']),
+            ),
+            tags=('allocation_summary',),
+        )
+
         autofit_treeview_columns(self.allocation_tree)
 
         incomplete = get_incomplete_allocation_labels(completion)
         warning = '，比例合计超过100%，请关注' if total_ratio > 100 else ''
         if incomplete:
             warning += '  ⚠ ' + get_allocation_warning_text(incomplete)
+        master = get_cross_master(db, cross_master_id)
+        origin_amount = float(master['origin_contract_amount'] or 0) if master else 0
         self.status_text.set(
             f'当前分摊明细 {len(rows)} 条，比例合计 {total_ratio:.2f}%，'
-            f'原始分摊金额合计 {total_amount:,.2f}{warning}'
+            f'原始合同金额 {origin_amount:,.2f}，原始分摊合计 {total_amount:,.2f}，'
+            f'剩余 {origin_amount - total_amount:,.2f}{warning}'
         )
 
     def on_allocation_select(self, event):
@@ -978,25 +1415,27 @@ class ContractCrossView:
             return
         self._save_allocation(dialog.result)
 
+    def on_allocate_incomplete_fields(self):
+        if not self.current_cross_master_id:
+            messagebox.showwarning('提示', '请先选择一条跨期合同')
+            return
+        dialog = IncompleteFieldsAllocationDialog(self.parent, db, self.current_cross_master_id)
+        if not dialog.result:
+            return
+        self.load_allocations(self.current_cross_master_id)
+        self.refresh()
+
     def on_edit_allocation(self):
         if not self.current_cross_master_id:
             messagebox.showwarning('提示', '请先选择一条跨期合同')
             return
-        if not self.current_allocation_id:
-            messagebox.showwarning('提示', '请先选择分摊明细')
-            return
-        row = self._allocation_rows.get(self.current_allocation_id)
-        dialog = AllocationDialog(
-            self.parent,
-            '编辑分摊明细',
-            db.get_project_period_options(include_inactive=True),
-            initial=row,
-            origin_amount=get_cross_master(db, self.current_cross_master_id)['origin_contract_amount'],
-            modes=db.get_cross_allocation_modes(self.current_cross_master_id),
+        dialog = IncompleteFieldsAllocationDialog(
+            self.parent, db, self.current_cross_master_id, manage_all=True,
         )
         if not dialog.result:
             return
-        self._save_allocation(dialog.result, allocation_id=self.current_allocation_id)
+        self.load_allocations(self.current_cross_master_id)
+        self.refresh()
 
     def _save_allocation(self, values, allocation_id=None):
         try:
