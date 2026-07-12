@@ -197,6 +197,9 @@ class ContractNonCrossView:
         self.tree.column('non_cross_id', width=70, anchor=tk.CENTER)
         self.tree.column('contract_name', width=180)
         self.tree.column('project_period', width=160)
+        self.tree['displaycolumns'] = tuple(
+            column for column in columns if column != 'non_cross_id'
+        )
 
         scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)

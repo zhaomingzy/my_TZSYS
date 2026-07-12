@@ -107,7 +107,7 @@ def normalize_change_values(database, values):
         'change_content': str(values.get('change_content') or '').strip(),
         'change_amount': parse_change_amount(values.get('change_amount')),
         'sign_date': str(values.get('sign_date') or '').strip(),
-        'approval_status': int(values.get('approval_status', 0)),
+        'approval_status': APPROVAL_STATUS['已通过'],
         'file_id': values.get('file_id'),
         'remark': str(values.get('remark') or '').strip(),
     }
@@ -234,9 +234,6 @@ def get_contract_change_detail(database, change_id):
 def calculate_contract_change_total(database, contract_id, approved_only=True):
     sql = 'SELECT COALESCE(SUM(change_amount), 0) AS total FROM contract_change WHERE contract_id = ?'
     params = [contract_id]
-    if approved_only:
-        sql += ' AND approval_status = ?'
-        params.append(APPROVAL_STATUS['已通过'])
     return float(database.execute_query(sql, tuple(params))[0]['total'] or 0)
 
 
@@ -303,21 +300,15 @@ class ContractChangeEntryDialog:
 
         definitions = [
             ('签证编号', 1, 0), ('签证名称', 1, 1), ('签证日期', 1, 2),
-            ('增减金额', 2, 0), ('审批状态', 2, 1), ('备注', 2, 2),
+            ('增减金额', 2, 0), ('备注', 2, 1),
         ]
         for label, row, col in definitions:
             ttk.Label(form, text=f'{label}:').grid(row=row, column=col * 2, sticky=tk.E, padx=4, pady=4)
 
         for label, row, col in definitions:
-            if label == '审批状态':
-                combo = ttk.Combobox(form, width=20, state='readonly', values=tuple(APPROVAL_STATUS.keys()))
-                combo.set('待审批')
-                combo.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
-                self.fields[label] = combo
-            else:
-                entry = ttk.Entry(form, width=22)
-                entry.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
-                self.fields[label] = entry
+            entry = ttk.Entry(form, width=22)
+            entry.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
+            self.fields[label] = entry
 
         ttk.Label(form, text='变更内容:').grid(row=3, column=0, sticky=tk.NE, padx=4, pady=4)
         self.change_content_text = tk.Text(form, width=78, height=5, wrap=tk.WORD)
@@ -368,7 +359,6 @@ class ContractChangeEntryDialog:
         for label, value in values.items():
             self.fields[label].delete(0, tk.END)
             self.fields[label].insert(0, '' if value is None else str(value))
-        self.fields['审批状态'].set(APPROVAL_STATUS_LABELS.get(row['approval_status'], '待审批'))
         self.change_content_text.delete('1.0', tk.END)
         self.change_content_text.insert('1.0', row['change_content'] or '')
         self.existing_file_id = row['file_id']
@@ -390,7 +380,7 @@ class ContractChangeEntryDialog:
             'change_content': self.change_content_text.get('1.0', tk.END),
             'change_amount': self.fields['增减金额'].get(),
             'sign_date': self.fields['签证日期'].get(),
-            'approval_status': APPROVAL_STATUS.get(self.fields['审批状态'].get(), 0),
+            'approval_status': APPROVAL_STATUS['已通过'],
             'file_id': None if self.file_path else self.existing_file_id,
             'remark': self.fields['备注'].get(),
         }
@@ -459,7 +449,7 @@ class ContractChangeView:
         list_frame.pack(fill=tk.BOTH, expand=True)
         self.columns = (
             'change_id', 'change_no', 'change_name', 'contract_no', 'contract_name',
-            'project_period', 'change_amount', 'sign_date', 'approval_status',
+            'project_period', 'change_amount', 'sign_date',
             'attachment_name', 'created_at', 'updated_at',
         )
         self.headers = {
@@ -471,7 +461,6 @@ class ContractChangeView:
             'project_period': '项目分期',
             'change_amount': '增减金额',
             'sign_date': '签证日期',
-            'approval_status': '审批状态',
             'attachment_name': '附件',
             'created_at': '创建时间',
             'updated_at': '更新时间',
@@ -489,6 +478,9 @@ class ContractChangeView:
         self.tree.column('project_period', width=190)
         self.tree.column('created_at', width=150)
         self.tree.column('updated_at', width=150)
+        self.tree['displaycolumns'] = tuple(
+            column for column in self.columns if column != 'change_id'
+        )
 
         vertical_scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         vertical_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
@@ -502,7 +494,7 @@ class ContractChangeView:
             ('基础字段', [
                 ('签证编号', 'change_no'), ('签证名称', 'change_name'), ('原合同编号', 'contract_no'),
                 ('原合同名称', 'contract_name'), ('项目名称', 'project_name'), ('项目分期', 'period_name'),
-                ('分期编码', 'project_period_code'), ('签证日期', 'sign_date'), ('审批状态', 'approval_status_label'),
+                ('分期编码', 'project_period_code'), ('签证日期', 'sign_date'),
             ]),
             ('金额与附件', [
                 ('增减金额', 'change_amount'), ('原合同金额', 'contract_amount_origin'), ('动态合同金额', 'contract_amount_dynamic'),
@@ -571,7 +563,6 @@ class ContractChangeView:
                 'project_period': format_project_period(row),
                 'change_amount': format_money(row['change_amount']),
                 'sign_date': row['sign_date'] or '',
-                'approval_status': APPROVAL_STATUS_LABELS.get(row['approval_status'], '待审批'),
                 'attachment_name': row['attachment_name'] or (f'附件ID {row["file_id"]}' if row['file_id'] else ''),
                 'created_at': row['created_at'] or '',
                 'updated_at': row['updated_at'] or '',
@@ -610,7 +601,6 @@ class ContractChangeView:
             row = get_contract_change_detail(db, self.current_id) or row
 
         detail_values = dict(row)
-        detail_values['approval_status_label'] = APPROVAL_STATUS_LABELS.get(row['approval_status'], '待审批')
         for key, target in self.detail_vars.items():
             value = detail_values.get(key)
             if key in self.detail_text_keys:

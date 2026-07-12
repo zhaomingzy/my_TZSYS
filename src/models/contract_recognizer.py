@@ -10,11 +10,19 @@ from xml.etree import ElementTree
 
 from docx import Document
 
+from src.models.ai_contract_reviewer import review_contract_recognition
+
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 PDF_EXTRACT_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'extract_pdf_text.mjs')
 WINDOWS_OCR_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'ocr_images_windows.ps1')
 SUPPORTED_EXTENSIONS = {'.docx', '.pdf'}
+
+
+def hidden_subprocess_options():
+    if os.name == 'nt':
+        return {'creationflags': subprocess.CREATE_NO_WINDOW}
+    return {}
 
 FULLWIDTH_TRANSLATION = str.maketrans({
     '０': '0', '１': '1', '２': '2', '３': '3', '４': '4',
@@ -75,7 +83,7 @@ EMPTY_VALUE_PATTERNS = [
 ]
 
 
-def extract_text_from_file(file_path):
+def extract_text_from_file(file_path, progress_callback=None):
     """Return text for supported local contract files."""
     if not file_path:
         raise ValueError('file_path is required')
@@ -84,9 +92,11 @@ def extract_text_from_file(file_path):
 
     ext = os.path.splitext(file_path)[1].lower()
     if ext == '.docx':
+        if progress_callback:
+            progress_callback('正在读取 Word 合同')
         return extract_text_from_docx(file_path)
     if ext == '.pdf':
-        return extract_text_from_pdf(file_path)
+        return extract_text_from_pdf(file_path, progress_callback=progress_callback)
     if ext == '.doc':
         raise ValueError('暂不支持旧版 .doc 文件，请另存为 .docx 或 PDF 后再识别')
     raise ValueError(f'暂不支持自动读取 {ext or "无扩展名"} 文件，仅支持 Word .docx 和文本型 PDF')
@@ -143,9 +153,13 @@ def extract_docx_xml_text(file_path):
     return '\n'.join(line for line in lines if line)
 
 
-def extract_text_from_pdf(file_path):
+def extract_text_from_pdf(file_path, progress_callback=None):
+    if progress_callback:
+        progress_callback('正在提取 PDF 文本')
     text = extract_text_from_text_pdf(file_path)
     if should_fallback_to_pdf_ocr(text):
+        if progress_callback:
+            progress_callback('正在 OCR 提取文本')
         ocr_text = extract_text_from_scanned_pdf(file_path)
         if text and ocr_text:
             return merge_pdf_text_sources(text, ocr_text)
@@ -171,6 +185,7 @@ def extract_text_from_text_pdf(file_path):
             encoding='utf-8',
             env=env,
             timeout=60,
+            **hidden_subprocess_options(),
         )
     except FileNotFoundError as exc:
         raise ValueError('当前环境未找到 Node.js，无法提取 PDF 文本') from exc
@@ -207,6 +222,7 @@ def extract_text_from_scanned_pdf(file_path):
             encoding='utf-8',
             errors='replace',
             timeout=120,
+            **hidden_subprocess_options(),
         )
         if render.returncode != 0:
             message = render.stderr.strip() or render.stdout.strip() or '扫描 PDF 图片渲染失败'
@@ -239,6 +255,7 @@ def extract_text_from_scanned_pdf(file_path):
             encoding='utf-8',
             errors='replace',
             timeout=180,
+            **hidden_subprocess_options(),
         )
         if ocr.returncode != 0:
             message = ocr.stderr.strip() or ocr.stdout.strip() or 'Windows OCR 识别失败'
@@ -364,6 +381,11 @@ def recognize_contract_text(text):
         recognized['contract_name'] = contract_name
 
     for field, patterns in FIELD_PATTERNS.items():
+        if field in ('contract_party_a', 'contract_party_b'):
+            value = extract_best_party_match(text, field, patterns)
+            if value:
+                recognized[field] = value
+            continue
         for pattern in patterns:
             match = re.search(pattern, text, flags=re.IGNORECASE)
             if not match:
@@ -392,6 +414,51 @@ def extract_first_match(text, patterns):
     return ''
 
 
+def extract_best_party_match(text, field, patterns):
+    """Choose the most reliable party name when OCR provides multiple candidates."""
+    candidates = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            value = sanitize_field_value(field, match.group(1))
+            if is_meaningful_value(value):
+                candidates.append((value, match.start()))
+    if not candidates:
+        return ''
+
+    occurrences = {}
+    for value, _position in candidates:
+        occurrences[value] = occurrences.get(value, 0) + 1
+
+    return max(
+        candidates,
+        key=lambda item: score_party_candidate(item[0], item[1], occurrences[item[0]]),
+    )[0]
+
+
+def score_party_candidate(value, position, occurrence_count):
+    """Favor complete organization names and demote common OCR character errors."""
+    value = clean_value(value)
+    score = min(occurrence_count, 3) * 12 - position / 1000000
+
+    if re.search(r'(?:\u6709\u9650\u516c\u53f8|\u6709\u9650\u8d23\u4efb\u516c\u53f8|\u96c6\u56e2\u6709\u9650\u516c\u53f8)$', value):
+        score += 80
+    elif value.endswith('\u516c\u53f8'):
+        score += 35
+    elif value.endswith('\u5355\u4f4d'):
+        score += 10
+    else:
+        score -= 20
+
+    if 4 <= len(value) <= 50:
+        score += 8
+    else:
+        score -= 30
+
+    ocr_noise = ('\u300d', '\u961d', '\u8ba0', '\ufffd', '\u3017', '\u3011')
+    score -= sum(value.count(character) * 45 for character in ocr_noise)
+    return score
+
+
 def choose_contract_name(title, explicit_name, project_name):
     title = sanitize_field_value('contract_name', title)
     explicit_name = sanitize_field_value('contract_name', explicit_name)
@@ -405,6 +472,65 @@ def choose_contract_name(title, explicit_name, project_name):
     if title:
         return title
     return project_name
+
+
+def infer_contract_name_from_filename(file_path):
+    """Return a usable contract title from a user-selected contract filename."""
+    base_name = os.path.splitext(os.path.basename(file_path or ''))[0]
+    # Common import filenames use prefixes such as "合同04-" or "合同 4_".
+    base_name = re.sub(r'^(?:\u5408\u540c\s*)?\d{1,3}\s*[-_.\u3001 ]*', '', base_name)
+    return sanitize_field_value('contract_name', base_name)
+
+
+def is_low_quality_contract_name(value):
+    """Identify title candidates that are likely OCR footer text or garbled text."""
+    value = clean_value(value)
+    if not value or len(value) > 100:
+        return True
+
+    footer_markers = (
+        '\u6b64\u9875\u4ec5\u9650\u4e8e', '\u6ce8\uff1a', '\u6cd5\u5b9a\u4ee3\u8868\u4eba',
+        '\u59d4\u6258\u4ee3\u7406\u4eba', '\u5ec9\u653f\u5efa\u8bbe', '\u4ee5\u4e0b\u65e0\u6b63\u6587',
+    )
+    if any(marker in value for marker in footer_markers):
+        return True
+
+    # OCR occasionally converts "设计" into the uncommon sequence "讠殳讠十".
+    return '\u8ba0\u6bb3\u8ba0\u5341' in value
+
+
+def has_contract_title_suffix(value):
+    value = clean_value(value)
+    return bool(re.search(r'(?:\u5408\u540c|\u534f\u8bae)$', value))
+
+
+def should_prefer_filename_contract_name(current_name, filename_name):
+    """Use the filename only when it is clearly a better contract-title source."""
+    if not filename_name or not has_contract_title_suffix(filename_name):
+        return False
+    if is_low_quality_contract_name(current_name):
+        return True
+    return bool(current_name and not has_contract_title_suffix(current_name))
+
+
+def refine_ocr_title_with_filename(current_name, filename_name):
+    """Repair a degraded cover title using a descriptive, user-provided filename."""
+    current_name = clean_value(current_name)
+    filename_name = clean_value(filename_name)
+    if not current_name or not filename_name or '\u9879\u76ee' not in filename_name:
+        return current_name
+
+    # "顶目" is a frequent OCR substitution for "项目" in scanned covers.
+    if '\u9876\u76ee' not in current_name and not re.match(r'^\d+\s+', current_name):
+        return current_name
+
+    contract_type = re.search(
+        r'(\u8bbe\u8ba1\u54a8\u8be2\u5408\u540c|\u65bd\u5de5\u5408\u540c|\u603b\u627f\u5305\u5408\u540c|\u5408\u540c|\u8865\u5145\u534f\u8bae|\u534f\u8bae)$',
+        current_name,
+    )
+    if contract_type and not filename_name.endswith(contract_type.group(1)):
+        return filename_name + contract_type.group(1)
+    return filename_name
 
 
 def extract_contract_amount(text):
@@ -468,6 +594,10 @@ def infer_contract_title(text):
     if not lines:
         return ''
 
+    inline_title = infer_inline_contract_title('\n'.join(lines[:4]))
+    if inline_title:
+        return inline_title
+
     cover_lines = []
     for line in lines[:24]:
         if re.match(r'^(发包人|承包人|甲方|乙方|工程名称|工程地点|合同编号|签订时间)\s*[:：]', line):
@@ -482,6 +612,23 @@ def infer_contract_title(text):
     return ''
 
 
+def infer_inline_contract_title(text):
+    """Find a cover title that is immediately followed by a party label."""
+    title_characters = r'[\u4e00-\u9fffA-Za-z0-9\u00b7()\uff08\uff09\-\s]'
+    party_label = (
+        r'(?=(?:\u59d4\u6258\u5355\u4f4d|\u8bbe\u8ba1\u5355\u4f4d|\u5efa\u8bbe\u5355\u4f4d|'
+        r'\u7532\u65b9|\u4e59\u65b9|\u53d1\u5305\u4eba|\u627f\u5305\u4eba)\s*[:\uff1a])'
+    )
+    pattern = re.compile(rf'({title_characters}{{6,90}}?(?:\u5408\u540c|\u534f\u8bae)){party_label}')
+    rejected_markers = ('\u4efb\u52a1\u4e66', '\u76ee\u5f55', '\u5ec9\u653f\u5efa\u8bbe', '\u6ce8\uff1a')
+    candidates = []
+    for match in pattern.finditer(text):
+        candidate = re.sub(r'^\d+\s+', '', clean_value(match.group(1)))
+        if candidate and not any(marker in candidate for marker in rejected_markers):
+            candidates.append(candidate)
+    return min(candidates, key=len) if candidates else ''
+
+
 def looks_like_contract_title_line(line):
     if len(line) > 80:
         return False
@@ -489,25 +636,59 @@ def looks_like_contract_title_line(line):
     return any(keyword in line for keyword in title_keywords)
 
 
-def recognize_contract_file(file_path):
-    text = extract_text_from_file(file_path)
+def recognize_contract_file(file_path, progress_callback=None, include_source_text=False):
+    if progress_callback:
+        progress_callback('正在读取合同文件')
+    text = extract_text_from_file(file_path, progress_callback=progress_callback)
+    if progress_callback:
+        progress_callback('正在解析识别字段')
     recognized = recognize_contract_text(text)
-    recognized['_source_text_length'] = len(text)
+    filename_contract_name = infer_contract_name_from_filename(file_path)
+    if should_prefer_filename_contract_name(
+        recognized.get('contract_name', ''), filename_contract_name
+    ):
+        recognized['contract_name'] = filename_contract_name
+    else:
+        refined_title = refine_ocr_title_with_filename(
+            recognized.get('contract_name', ''), filename_contract_name
+        )
+        if refined_title:
+            recognized['contract_name'] = refined_title
     recognized['_confidence'] = estimate_confidence(recognized)
+    recognized = review_contract_recognition(
+        text, recognized, file_path, progress_callback=progress_callback
+    )
+    recognized['_source_text_length'] = len(text)
+    if include_source_text:
+        recognized['_source_text'] = text
+    recognized['_confidence'] = estimate_confidence(recognized)
+    if progress_callback:
+        progress_callback('正在生成识别结果')
     return recognized
 
 
-def batch_recognize_contract_files(file_paths):
+def batch_recognize_contract_files(file_paths, progress_callback=None):
     results = []
-    for file_path in file_paths:
+    total = len(file_paths)
+    for index, file_path in enumerate(file_paths, start=1):
+        if progress_callback:
+            progress_callback(index, total, file_path, '正在读取合同文件')
         try:
-            recognized = recognize_contract_file(file_path)
+            recognized = recognize_contract_file(
+                file_path,
+                progress_callback=(
+                    lambda stage, current=index, path=file_path:
+                    progress_callback(current, total, path, stage)
+                ) if progress_callback else None,
+            )
             results.append({
                 'file_path': file_path,
                 'recognized': recognized,
                 'error': '',
             })
         except Exception as exc:
+            if progress_callback:
+                progress_callback(index, total, file_path, '识别失败，正在处理下一份合同')
             results.append({
                 'file_path': file_path,
                 'recognized': {},
@@ -556,12 +737,28 @@ def sanitize_field_value(field, value):
         'contract_party_b': ('（以下简称', '(以下简称', '甲乙双方', '第一章', '第二章'),
         'payment_method_desc': ('结算方式', '收费标准', '第四章', '第五章'),
     }
-    for token in stop_tokens.get(field, ()):
-        index = value.find(token)
-        if index > 0:
-            value = value[:index]
-            break
+    stop_indexes = [
+        index
+        for token in stop_tokens.get(field, ())
+        for index in [value.find(token)]
+        if index > 0
+    ]
+    if stop_indexes:
+        value = value[:min(stop_indexes)]
+    if field in ('contract_party_a', 'contract_party_b'):
+        value = truncate_organization_name(value)
     return clean_value(value)
+
+
+def truncate_organization_name(value):
+    """Stop an OCR party candidate at the first complete organization suffix."""
+    match = re.search(
+        r'(?:\u6709\u9650\u8d23\u4efb\u516c\u53f8|\u80a1\u4efd\u6709\u9650\u516c\u53f8|'
+        r'\u96c6\u56e2\u6709\u9650\u516c\u53f8|\u6709\u9650\u516c\u53f8|\u96c6\u56e2\u516c\u53f8|'
+        r'\u8bbe\u8ba1\u9662|\u7814\u7a76\u9662|\u4e8b\u52a1\u6240|\u516c\u53f8)',
+        value,
+    )
+    return value[:match.end()] if match else value
 
 
 def is_meaningful_value(value):

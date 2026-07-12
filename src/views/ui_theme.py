@@ -49,14 +49,44 @@ def apply_app_style(root):
     style.configure('PageTitle.TLabel', background=COLORS['canvas'], foreground=COLORS['text'], font=('Segoe UI Semibold', 18))
     style.configure('PageHint.TLabel', background=COLORS['canvas'], foreground=COLORS['muted'], font=('Segoe UI', 9))
     style.configure('NavTitle.TLabel', background=COLORS['surface'], foreground=COLORS['muted'], font=('Segoe UI Semibold', 9))
+    style.configure('Surface.TLabel', background=COLORS['surface'], foreground=COLORS['text'])
+    style.configure('Metric.TFrame', background=COLORS['surface'], borderwidth=1, relief='solid')
+    style.configure('MetricTitle.TLabel', background=COLORS['surface'], foreground=COLORS['muted'], font=('Segoe UI', 9))
+    style.configure('MetricValue.TLabel', background=COLORS['surface'], foreground=COLORS['text'], font=('Segoe UI Semibold', 14))
 
     style.configure('TLabelframe', background=COLORS['surface'], bordercolor='#E5E5EA', relief='flat', borderwidth=1)
     style.configure('TLabelframe.Label', background=COLORS['surface'], foreground=COLORS['primary'], font=FONT_BOLD)
 
     style.configure('TEntry', fieldbackground=COLORS['field'], bordercolor=COLORS['field'], padding=(9, 6))
-    style.configure('TCombobox', fieldbackground=COLORS['field'], bordercolor=COLORS['field'], padding=(8, 5))
+    # Explicit foreground mappings are required by the ``clam`` theme: without
+    # them a readonly Combobox can inherit the white foreground used by a
+    # previously focused control, making the selected filter value invisible.
+    style.configure(
+        'TCombobox',
+        foreground=COLORS['text'],
+        fieldbackground=COLORS['field'],
+        bordercolor=COLORS['field'],
+        selectforeground=COLORS['text'],
+        selectbackground=COLORS['selection'],
+        padding=(8, 5),
+    )
     style.map('TEntry', bordercolor=[('focus', COLORS['primary'])])
-    style.map('TCombobox', fieldbackground=[('readonly', COLORS['field'])], bordercolor=[('focus', COLORS['primary'])])
+    style.map(
+        'TCombobox',
+        foreground=[
+            ('disabled', '#8E8E93'),
+            ('readonly', COLORS['text']),
+            ('focus', COLORS['text']),
+            ('active', COLORS['text']),
+        ],
+        fieldbackground=[
+            ('focus', COLORS['surface']),
+            ('readonly', COLORS['field']),
+        ],
+        bordercolor=[('focus', COLORS['primary'])],
+        selectforeground=[('readonly', COLORS['text'])],
+        selectbackground=[('readonly', COLORS['selection'])],
+    )
 
     style.configure('TButton', background=COLORS['surface'], foreground=COLORS['primary'], bordercolor=COLORS['surface'], padding=(10, 6), relief='flat')
     style.map('TButton', background=[('active', '#F2F2F7'), ('pressed', '#E5E5EA')])
@@ -77,7 +107,15 @@ def apply_app_style(root):
     style.map('Treeview', background=[('selected', COLORS['selection'])], foreground=[('selected', COLORS['text'])])
     style.configure('Treeview.Heading', background='#F2F2F7', foreground=COLORS['muted'], relief='flat', font=FONT_BOLD, padding=(10, 9))
     style.map('Treeview.Heading', background=[('active', '#E5E5EA')])
-    style.configure('TScrollbar', background='#C7C7CC', troughcolor=COLORS['canvas'], bordercolor=COLORS['canvas'], arrowsize=12)
+    style.configure(
+        'TScrollbar',
+        background='#C7C7CC',
+        troughcolor=COLORS['canvas'],
+        bordercolor=COLORS['canvas'],
+        width=18,
+        arrowsize=18,
+        padding=1,
+    )
 
 
 def apply_action_button_hierarchy(container):
@@ -96,11 +134,23 @@ def apply_action_button_hierarchy(container):
         apply_action_button_hierarchy(child)
 
 
-def add_horizontal_scrollbar(container, tree):
+def add_horizontal_scrollbar(container, tree, auto_hide=False):
     """Keep wide financial ledgers usable when the application window is narrow."""
     scrollbar = ttk.Scrollbar(container, orient='horizontal', command=tree.xview)
     scrollbar.pack(side='bottom', fill='x')
-    tree.configure(xscrollcommand=scrollbar.set)
+    if not auto_hide:
+        tree.configure(xscrollcommand=scrollbar.set)
+        return scrollbar
+
+    def update_scrollbar(first, last):
+        scrollbar.set(first, last)
+        if float(first) > 0 or float(last) < 1:
+            if not scrollbar.winfo_manager():
+                scrollbar.pack(side='bottom', fill='x')
+        elif scrollbar.winfo_manager():
+            scrollbar.pack_forget()
+
+    tree.configure(xscrollcommand=update_scrollbar)
     return scrollbar
 
 

@@ -1,10 +1,18 @@
 # 综合台账管理系统
 
-这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目综合台账数据。当前版本围绕合同主档、项目分期、附件、非跨期合同、跨期合同、补充合同、变更签证、结算、产值付款、搜索和导出建立了本地数据结构和桌面操作界面。
+这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目综合台账数据。当前版本围绕合同主档、项目分期、附件、跨期分摊、补充合同、变更签证、结算、产值付款、搜索和导出建立了本地数据结构和桌面操作界面。
 
 ## 运行方式
 
-推荐在 Windows 环境运行：
+推荐在 Windows 环境双击项目根目录中的快捷方式：
+
+```text
+综合台账管理系统.lnk
+```
+
+快捷方式通过 `pythonw.exe` 启动正式 Tkinter 界面，不显示控制台窗口。
+
+开发和故障排查时可使用带控制台输出的调试入口：
 
 ```bat
 run.bat
@@ -16,6 +24,17 @@ run.bat
 python main.py
 ```
 
+## PySide6 原型界面
+
+保留原有 Tkinter 入口的同时，项目提供了一套并行的 PySide6 原型界面，包含数据概览、合同台账、合同编辑和批量识别导入：
+
+```bat
+python -m pip install -r requirements.txt
+python main_qt.py
+```
+
+该原型复用同一份 `data/ledger.db`；其他业务模块会显示迁移提示，请继续使用 Tkinter 版本处理。
+
 首次启动时，程序会自动创建 `data/ledger.db` 并按 `db_schema.sql` 初始化表结构与基础字典数据。
 
 ## 目录结构
@@ -23,7 +42,8 @@ python main.py
 ```text
 .
 ├── main.py                         应用入口
-├── run.bat                         Windows 启动脚本
+├── run.bat                         Windows 控制台调试脚本
+├── 综合台账管理系统.lnk              Windows 无控制台启动快捷方式
 ├── db_schema.sql                   SQLite 建表和初始化字典脚本
 ├── data/                           本地数据库和上传文件目录
 ├── scripts/
@@ -63,8 +83,7 @@ python -m compileall -q main.py src scripts tests
 - 项目分期台账
 - 合同主档台账
 - 附件上传与附件记录
-- 非跨期合同台账
-- 跨期合同台账与分摊明细
+- 跨期合同分摊与分析明细
 - 补充合同台账
 - 变更签证台账
 - 结算台账

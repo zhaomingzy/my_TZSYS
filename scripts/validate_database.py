@@ -31,7 +31,7 @@ EXPECTED_DICT_COUNTS = {
     'performance_status': 4,
     'project_period_status': 3,
     'recognition_status': 4,
-    'settlement_status': 3,
+    'settlement_status': 4,
 }
 
 

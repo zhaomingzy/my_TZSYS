@@ -126,7 +126,7 @@ def normalize_supplement_values(database, values):
         'effective_date': validate_date_text(values.get('effective_date'), '生效日期'),
         'affects_origin_amount': int(values.get('affects_origin_amount', 1)),
         'file_id': values.get('file_id'),
-        'status': int(values.get('status', 1)),
+        'status': 1,
         'remark': str(values.get('remark') or '').strip(),
     }
 
@@ -354,7 +354,7 @@ class SupplementEntryDialog:
         definitions = [
             ('原合同', 0, 0), ('补充编号', 0, 1), ('补充名称', 0, 2),
             ('补充类型', 1, 0), ('补充金额', 1, 1), ('是否影响原金额', 1, 2),
-            ('签订日期', 2, 0), ('生效日期', 2, 1), ('状态', 2, 2),
+            ('签订日期', 2, 0), ('生效日期', 2, 1),
             ('备注', 3, 0),
         ]
         for label, row, col in definitions:
@@ -383,10 +383,6 @@ class SupplementEntryDialog:
         self.affects_combo = ttk.Combobox(form, values=tuple(YES_NO), width=20, state='readonly')
         self.affects_combo.set('是')
         self.affects_combo.grid(row=1, column=5, sticky=tk.EW, padx=4, pady=4)
-
-        self.status_combo = ttk.Combobox(form, values=tuple(SUPPLEMENT_STATUS), width=20, state='readonly')
-        self.status_combo.set('生效')
-        self.status_combo.grid(row=2, column=5, sticky=tk.EW, padx=4, pady=4)
 
         for col in (1, 3, 5):
             form.columnconfigure(col, weight=1)
@@ -439,7 +435,6 @@ class SupplementEntryDialog:
             entry.insert(0, '' if value is None else str(value))
         self.type_combo.set(SUPPLEMENT_TYPE_LABELS.get(row['supplement_type'], '一般补充'))
         self.affects_combo.set(YES_NO_LABELS.get(row['affects_origin_amount'], '是'))
-        self.status_combo.set(SUPPLEMENT_STATUS_LABELS.get(row['status'], '生效'))
         self.existing_file_id = row['file_id']
         if self.existing_file_id:
             attachment_name = row.get('file_name') or f'附件ID {self.existing_file_id}'
@@ -462,7 +457,7 @@ class SupplementEntryDialog:
             'effective_date': self.fields['生效日期'].get(),
             'affects_origin_amount': YES_NO.get(self.affects_combo.get(), 1),
             'file_id': self.existing_file_id,
-            'status': SUPPLEMENT_STATUS.get(self.status_combo.get(), 1),
+            'status': 1,
             'remark': self.fields['备注'].get(),
         }
 
@@ -528,13 +523,13 @@ class ContractSupplementView:
         self.columns = (
             'supplement_id', 'supplement_no', 'supplement_name', 'contract_no',
             'contract_name', 'project_period', 'supplement_type', 'supplement_amount',
-            'sign_date', 'effective_date', 'affects_origin_amount', 'status',
+            'sign_date', 'effective_date', 'affects_origin_amount',
             'file_id', 'created_at', 'updated_at',
         )
         self.headers = (
             'ID', '补充编号', '补充名称', '原合同编号',
             '原合同名称', '项目分期', '补充类型', '补充金额',
-            '签订日期', '生效日期', '影响原金额', '状态',
+            '签订日期', '生效日期', '影响原金额',
             '附件ID', '创建时间', '更新时间',
         )
         self.tree = ttk.Treeview(
@@ -555,6 +550,10 @@ class ContractSupplementView:
         self.tree.column('project_period', width=190)
         self.tree.column('created_at', width=150)
         self.tree.column('updated_at', width=150)
+        self.tree['displaycolumns'] = tuple(
+            column for column in self.columns
+            if column not in {'supplement_id', 'file_id'}
+        )
 
         vertical_scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         vertical_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
@@ -568,7 +567,7 @@ class ContractSupplementView:
             ('基础信息', [
                 ('补充编号', 'supplement_no'), ('补充名称', 'supplement_name'), ('补充类型', 'supplement_type_label'),
                 ('原合同编号', 'contract_no'), ('原合同名称', 'contract_name'), ('项目分期', 'project_period'),
-                ('签订日期', 'sign_date'), ('生效日期', 'effective_date'), ('状态', 'status_label'),
+                ('签订日期', 'sign_date'), ('生效日期', 'effective_date'),
                 ('是否影响原金额', 'affects_origin_amount_label'), ('附件编号', 'file_id'), ('附件名称', 'file_name'),
             ]),
             ('金额与只读汇总', [
@@ -662,7 +661,6 @@ class ContractSupplementView:
             'project_period': format_project_period(row),
             'supplement_type_label': SUPPLEMENT_TYPE_LABELS.get(row['supplement_type'], ''),
             'affects_origin_amount_label': YES_NO_LABELS.get(row['affects_origin_amount'], ''),
-            'status_label': SUPPLEMENT_STATUS_LABELS.get(row['status'], ''),
             'file_size': '' if row.get('file_size') is None else str(row['file_size']),
         })
         for key, variable in self.detail_vars.items():

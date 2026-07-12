@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS project_period (
     project_name        TEXT    NOT NULL,
     period_name         TEXT,
     project_period_code TEXT,
+    is_virtual_cross_period INTEGER DEFAULT 0,  -- 1=系统生成的跨期虚拟分期
     project_period_status INTEGER DEFAULT 1,  -- 1=在建, 2=完工, 3=终止
     remark              TEXT,
     created_at          DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -23,6 +24,10 @@ CREATE TABLE IF NOT EXISTS project_period (
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_period_code ON project_period(project_period_code);
+CREATE INDEX IF NOT EXISTS idx_project_period_virtual ON project_period(is_virtual_cross_period);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_period_virtual_project
+ON project_period(project_name)
+WHERE is_virtual_cross_period = 1;
 
 -- ============================================================
 -- 2. 合同主档 (系统主线)
@@ -44,11 +49,13 @@ CREATE TABLE IF NOT EXISTS contract_master (
     start_date                DATE,
     end_date                  DATE,
     performance_status        INTEGER DEFAULT 0,  -- 0=履行中, 1=履约结束, 2=违约结束, 3=已终止
-    settlement_status         INTEGER DEFAULT 0,  -- 0=未结算, 1=结算中, 2=已结算
+    settlement_required       INTEGER,            -- NULL=未选择, 0=否, 1=是
+    settlement_status         INTEGER DEFAULT 0,  -- 0=未结算, 1=结算中, 2=已结算, 3=无需结算
     payment_method_desc       TEXT,
     file_id                   TEXT,
     recognition_status        INTEGER DEFAULT 0,  -- 0=待识别, 1=识别中, 2=识别成功, 3=识别失败
     recognition_confidence    DECIMAL(5,2),
+    ocr_review_status         INTEGER,            -- NULL=不适用, 0=待人工复核, 1=已复核
     data_source               INTEGER DEFAULT 1,  -- 1=人工录入, 2=自动识别
     created_at                DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at                DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -129,6 +136,18 @@ CREATE INDEX IF NOT EXISTS idx_allocation_cross ON contract_cross_allocation(cro
 CREATE UNIQUE INDEX IF NOT EXISTS idx_allocation_cross_period_unique
 ON contract_cross_allocation(cross_master_id, project_period_id);
 
+-- 跨期合同各金额字段的分摊模式：ratio=按比例，manual=手工填报
+CREATE TABLE IF NOT EXISTS contract_cross_allocation_mode (
+    allocation_mode_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cross_master_id    INTEGER NOT NULL,
+    field_key          TEXT NOT NULL,
+    allocation_mode    TEXT NOT NULL DEFAULT 'ratio',
+    created_at         DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at         DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(cross_master_id, field_key),
+    FOREIGN KEY (cross_master_id) REFERENCES contract_cross_master(cross_master_id) ON DELETE CASCADE
+);
+
 -- ============================================================
 -- 6. 补充合同台账
 -- ============================================================
@@ -188,7 +207,7 @@ CREATE TABLE IF NOT EXISTS contract_settlement (
     settlement_name     TEXT,
     settlement_amount   DECIMAL(18,2),
     settlement_date     DATE,
-    settlement_status   INTEGER DEFAULT 0,  -- 0=未结算, 1=结算中, 2=已结算
+    settlement_status   INTEGER DEFAULT 0,  -- 0=未结算, 1=结算中, 2=已结算, 3=无需结算
     settlement_basis    TEXT,
     file_id             TEXT,
     remark              TEXT,
@@ -270,6 +289,7 @@ INSERT INTO dict_config (dict_key, dict_value, dict_label, dict_group, sort_orde
 ('settlement_status', 0, '未结算', 'settlement_status', 1),
 ('settlement_status', 1, '结算中', 'settlement_status', 2),
 ('settlement_status', 2, '已结算', 'settlement_status', 3),
+('settlement_status', 3, '无需结算', 'settlement_status', 4),
 ('payment_status', 0, '待审核', 'payment_status', 1),
 ('payment_status', 1, '审核中', 'payment_status', 2),
 ('payment_status', 2, '已付款', 'payment_status', 3),

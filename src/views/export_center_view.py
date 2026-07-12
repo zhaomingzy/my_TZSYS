@@ -19,6 +19,7 @@ SETTLEMENT_STATUS_OPTIONS = (
     ('未结算', '0'),
     ('结算中', '1'),
     ('已结算', '2'),
+    ('无需结算', '3'),
 )
 CROSS_PERIOD_OPTIONS = (
     ('全部', 'all'),
@@ -66,6 +67,16 @@ class ExportCenterView:
         )
         self.dataset_combo.set('合同汇总')
         self.dataset_combo.grid(row=0, column=1, sticky=tk.W, padx=4, pady=4)
+
+        ttk.Label(config_frame, text='统计口径:').grid(row=3, column=0, sticky=tk.E, padx=4, pady=4)
+        self.statistics_scope_var = tk.StringVar(value='项目分期口径')
+        ttk.Combobox(
+            config_frame,
+            textvariable=self.statistics_scope_var,
+            values=('合同口径', '项目分期口径'),
+            state='readonly',
+            width=16,
+        ).grid(row=3, column=1, sticky=tk.W, padx=4, pady=4)
 
         ttk.Label(config_frame, text='合同关键词:').grid(row=0, column=2, sticky=tk.E, padx=4, pady=4)
         self.contract_keyword_var = tk.StringVar()
@@ -174,9 +185,9 @@ class ExportCenterView:
         self._create_preview_tree([])
 
         rule_text = (
-            '口径: 动态金额=原始金额+生效且影响原金额的补充合同+已通过变更；'
+            '口径: 动态金额=原始金额+影响原金额的补充合同+全部变更；'
             '结算金额按结算记录合计；确认产值按本次确认产值合计；'
-            '已付金额仅计入已付款记录。'
+            '累计实付款金额按本条实付款金额合计。'
         )
         ttk.Label(main, text=rule_text, style='PageHint.TLabel').grid(row=3, column=0, sticky='ew', pady=(8, 0))
 
@@ -248,6 +259,7 @@ class ExportCenterView:
         selected_project = self.project_var.get()
         return {
             'contract_keyword': self.contract_keyword_var.get(),
+            'statistics_scope': 'contract' if self.statistics_scope_var.get() == '合同口径' else 'project_period',
             'project_name': '' if selected_project == '全部项目' else selected_project,
             'project_period_id': self.period_label_to_id.get(self.period_var.get(), 'all'),
             'sign_date_from': self.sign_date_from_var.get(),

@@ -14,8 +14,11 @@ from src.views.contract_cross_view import (
     delete_cross_allocation,
     ensure_all_cross_master_records,
     ensure_cross_master_record,
+    get_allocation_warning_text,
     get_cross_allocations,
     get_cross_master_rows,
+    get_cross_project_allocation_label,
+    get_remaining_allocation_defaults,
     save_cross_allocation,
 )
 
@@ -125,6 +128,33 @@ class CrossContractDbTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '项目分期不能重复'):
             save_cross_allocation(self.db, cross_master_id, self.period_1, 10, 100)
 
+    def test_cross_project_allocation_is_allowed_and_identified(self):
+        contract_id = self.insert_contract()
+        cross_master_id = ensure_cross_master_record(self.db, contract_id)
+
+        save_cross_allocation(self.db, cross_master_id, self.period_1, 40, 400)
+        other_project_allocation_id, _ = save_cross_allocation(
+            self.db, cross_master_id, self.period_3, 60, 600
+        )
+
+        self.assertEqual(
+            get_cross_project_allocation_label(self.db, cross_master_id),
+            '跨项目分摊：Project Beta',
+        )
+        delete_cross_allocation(self.db, other_project_allocation_id)
+        self.assertEqual(
+            get_cross_project_allocation_label(self.db, cross_master_id),
+            '主属项目内分摊',
+        )
+
+    def test_virtual_period_cannot_be_used_as_allocation_target(self):
+        contract_id = self.insert_contract()
+        cross_master_id = ensure_cross_master_record(self.db, contract_id)
+        virtual_period_id = self.db.ensure_virtual_cross_period('Project Alpha')
+
+        with self.assertRaisesRegex(ValueError, '不能选择虚拟跨期分期'):
+            save_cross_allocation(self.db, cross_master_id, virtual_period_id, 100, 1000)
+
     def test_allocation_validation_blocks_negative_values(self):
         contract_id = self.insert_contract()
         cross_master_id = ensure_cross_master_record(self.db, contract_id)
@@ -134,6 +164,24 @@ class CrossContractDbTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, '原始分摊金额不能为负'):
             save_cross_allocation(self.db, cross_master_id, self.period_1, 10, -100)
+
+    def test_new_allocation_defaults_to_unallocated_ratio_and_amount(self):
+        contract_id = self.insert_contract()
+        cross_master_id = ensure_cross_master_record(self.db, contract_id)
+        save_cross_allocation(self.db, cross_master_id, self.period_1, 60, 600)
+
+        defaults = get_remaining_allocation_defaults(self.db, cross_master_id)
+
+        self.assertEqual(defaults['allocation_ratio'], '40.0000')
+        self.assertEqual(defaults['allocated_origin_amount'], '400.00')
+        self.assertEqual(defaults['origin_input_mode'], 'amount')
+
+    def test_allocation_warning_text_explains_incomplete_fields(self):
+        self.assertEqual(get_allocation_warning_text([]), '')
+        self.assertEqual(
+            get_allocation_warning_text(['原始金额', '结算金额']),
+            '未分摊完成：原始金额、结算金额',
+        )
 
     def test_delete_and_foreign_key_behavior(self):
         contract_id = self.insert_contract()

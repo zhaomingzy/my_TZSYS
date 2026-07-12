@@ -84,6 +84,12 @@ class ContractSettlementDbTest(unittest.TestCase):
         self.assertEqual(inserted['contract_id'], self.contract_id)
         self.assertEqual(inserted['project_period_id'], self.period_id)
         self.assertEqual(float(inserted['settlement_amount']), 800)
+        self.assertEqual(inserted['settlement_status'], 2)
+        master = self.db.execute_query(
+            'SELECT settlement_status FROM contract_master WHERE contract_id = ?',
+            (self.contract_id,),
+        )[0]
+        self.assertEqual(master['settlement_status'], 2)
 
         save_settlement(
             self.db,
@@ -114,6 +120,33 @@ class ContractSettlementDbTest(unittest.TestCase):
 
         delete_settlement(self.db, settlement_id)
         self.assertIsNone(self.get_settlement(settlement_id))
+        master = self.db.execute_query(
+            'SELECT settlement_status FROM contract_master WHERE contract_id = ?',
+            (self.contract_id,),
+        )[0]
+        self.assertEqual(master['settlement_status'], 0)
+
+    def test_no_settlement_contract_keeps_no_settlement_status_when_synced(self):
+        self.db.execute_write(
+            'UPDATE contract_master SET settlement_required = 0 WHERE contract_id = ?',
+            (self.contract_id,),
+        )
+
+        save_settlement(
+            self.db,
+            {
+                'contract_id': self.contract_id,
+                'settlement_no': 'JS-NOT-REQUIRED',
+                'settlement_amount': 100,
+                'settlement_date': '2026-07-12',
+            },
+        )
+
+        master = self.db.execute_query(
+            'SELECT settlement_status FROM contract_master WHERE contract_id = ?',
+            (self.contract_id,),
+        )[0]
+        self.assertEqual(master['settlement_status'], 3)
 
     def test_settlement_detail_supports_read_only_selection_fill(self):
         settlement_id = save_settlement(

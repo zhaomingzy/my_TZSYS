@@ -10,12 +10,16 @@ from src.models.contract_recognizer import (
     batch_recognize_contract_files,
     extract_text_from_file,
     find_node_modules,
+    infer_contract_name_from_filename,
+    infer_inline_contract_title,
     normalize_amount,
     normalize_date,
+    refine_ocr_title_with_filename,
     extract_text_from_pdf,
     recognize_contract_file,
     recognize_contract_text,
     recognized_to_contract_row,
+    should_prefer_filename_contract_name,
 )
 from src.views.contract_master_view import RECOGNIZED_FIELD_TO_LABEL
 
@@ -61,6 +65,16 @@ class ContractRecognizerTest(unittest.TestCase):
         self.assertIn('合同编号：HT-2026-001', text)
         self.assertEqual(result['contract_no'], 'HT-2026-001')
         self.assertEqual(result['_confidence'], 1.0)
+
+    def test_recognize_file_reports_progress_stages(self):
+        stages = []
+        with patch('src.models.contract_recognizer.extract_text_from_file', return_value=CONTRACT_TEXT), \
+                patch('src.models.contract_recognizer.review_contract_recognition', side_effect=lambda text, result, file_path, progress_callback=None: result):
+            recognize_contract_file('contract.docx', progress_callback=stages.append)
+
+        self.assertIn('正在读取合同文件', stages)
+        self.assertIn('正在解析识别字段', stages)
+        self.assertIn('正在生成识别结果', stages)
 
     def test_recognize_cover_style_construction_contract(self):
         text = '''
@@ -117,6 +131,48 @@ class ContractRecognizerTest(unittest.TestCase):
 
         self.assertEqual(result['contract_name'], '某产业园项目施工总承包合同')
 
+    def test_filename_title_can_replace_garbled_ocr_footer_title(self):
+        filename_title = infer_contract_name_from_filename(
+            'C:/contracts/合同04-斋堂镇综合开发项目概念方案设计及展示中心建筑方案设计1号地A地块补充协议.PDF'
+        )
+        ocr_footer_title = '法定代表人：注：此页仅限于《斋堂项目咨询补充协议》'
+
+        self.assertEqual(
+            filename_title,
+            '斋堂镇综合开发项目概念方案设计及展示中心建筑方案设计1号地A地块补充协议',
+        )
+        self.assertTrue(should_prefer_filename_contract_name(ocr_footer_title, filename_title))
+
+    def test_filename_title_does_not_replace_a_complete_cover_title(self):
+        self.assertFalse(
+            should_prefer_filename_contract_name(
+                '华侨城纯水岸项目施工总承包合同',
+                '纯水岸项目资料.PDF',
+            )
+        )
+
+    def test_inline_title_stops_before_party_label(self):
+        text = (
+            '斋堂项目1号地A地块概念方案设计及展示中心建筑方案设计设计咨询合同'
+            '委托单位：北京尚都新城置业有限公司'
+        )
+
+        self.assertEqual(
+            infer_inline_contract_title(text),
+            '斋堂项目1号地A地块概念方案设计及展示中心建筑方案设计设计咨询合同',
+        )
+
+    def test_filename_repairs_common_ocr_project_character_in_title(self):
+        result = refine_ocr_title_with_filename(
+            '斋堂顶目1号地A地块概念方案设计设计咨询合同',
+            '斋堂镇综合开发项目概念方案设计及展示中心建筑方案设计1号地A地块',
+        )
+
+        self.assertEqual(
+            result,
+            '斋堂镇综合开发项目概念方案设计及展示中心建筑方案设计1号地A地块设计咨询合同',
+        )
+
     def test_normalize_amount_converts_wan_yuan(self):
         self.assertEqual(normalize_amount('1,234.56', '万元'), '12345600')
 
@@ -165,6 +221,17 @@ class ContractRecognizerTest(unittest.TestCase):
         self.assertEqual(result['contract_party_b'], '北京慧智蓝图测绘有限公司')
         self.assertEqual(result['contract_amount_origin'], '30000')
 
+    def test_party_selection_prefers_clean_repeated_company_name_over_ocr_noise(self):
+        text = '''
+        建设单位：」匕京尚都新城置业有阝腱司（以下简称“甲方”）
+        廉政建设补充协议甲方：北京尚都新城置业有限公司乙方：楷亚锐衡设计规划咨询（上海）有限公司
+        '''
+
+        result = recognize_contract_text(text)
+
+        self.assertEqual(result['contract_party_a'], '北京尚都新城置业有限公司')
+        self.assertEqual(result['contract_party_b'], '楷亚锐衡设计规划咨询（上海）有限公司')
+
     def test_batch_recognize_contract_files_keeps_per_file_errors(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             good_path = os.path.join(temp_dir, 'good.docx')
@@ -181,6 +248,25 @@ class ContractRecognizerTest(unittest.TestCase):
         self.assertEqual(results[0]['recognized']['contract_no'], 'GOOD-001')
         self.assertEqual(results[0]['error'], '')
         self.assertIn('暂不支持旧版 .doc', results[1]['error'])
+
+    def test_batch_recognize_contract_files_reports_file_progress(self):
+        stages = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = os.path.join(temp_dir, 'good.docx')
+            document = Document()
+            document.add_paragraph('合同编号：GOOD-001')
+            document.save(path)
+
+            batch_recognize_contract_files(
+                [path],
+                progress_callback=lambda index, total, file_path, stage: stages.append(
+                    (index, total, os.path.basename(file_path), stage)
+                ),
+            )
+
+        self.assertTrue(stages)
+        self.assertEqual(stages[0][:3], (1, 1, 'good.docx'))
+        self.assertIn('正在生成识别结果', [item[3] for item in stages])
 
     def test_recognized_to_contract_row_uses_filename_fallbacks(self):
         row = recognized_to_contract_row({}, fallback_name='D:/contracts/合同A.docx')

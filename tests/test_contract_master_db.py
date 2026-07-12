@@ -11,11 +11,21 @@ if PROJECT_ROOT not in sys.path:
 
 from src.models.db_manager import DatabaseManager
 from src.views.contract_master_view import (
+    build_recognition_message,
+    can_confirm_dangerous_delete,
     contract_list_values,
+    dangerous_delete_countdown_message,
+    get_attachment_file_type_icon_key,
+    get_attachment_file_type_style,
     parse_contract_amount_origin,
     parse_project_period_id,
+    format_amount_wan,
+    resolve_batch_contract_no,
     resolve_contract_file_id,
+    summarize_recognition,
     sort_contract_rows,
+    validate_required_sign_date,
+    validate_required_contract_amount_origin,
 )
 
 
@@ -152,6 +162,34 @@ class ContractMasterDbTest(unittest.TestCase):
         self.assertEqual(float(updated['contract_amount_origin']), 1500)
         self.assertEqual(updated['file_id'], 'original.pdf')
 
+    def test_ocr_review_status_can_complete_and_return_to_pending(self):
+        contract_id = self.insert_contract()
+        self.db.execute_write(
+            'UPDATE contract_master SET ocr_review_status = ? WHERE contract_id = ?',
+            (0, contract_id),
+        )
+        self.assertEqual(
+            self.get_contract(contract_id)['ocr_review_status'],
+            0,
+        )
+        self.db.execute_write(
+            'UPDATE contract_master SET ocr_review_status = ? WHERE contract_id = ?',
+            (1, contract_id),
+        )
+        self.assertEqual(
+            self.get_contract(contract_id)['ocr_review_status'],
+            1,
+        )
+
+    def test_find_contracts_by_name_finds_same_name_and_can_exclude_current(self):
+        contract_id = self.insert_contract(contract_name='Repeated Contract')
+
+        matches = self.db.find_contracts_by_name('Repeated Contract')
+        excluded = self.db.find_contracts_by_name('Repeated Contract', exclude_contract_id=contract_id)
+
+        self.assertEqual([row['contract_id'] for row in matches], [contract_id])
+        self.assertEqual(excluded, [])
+
     def test_contract_master_project_period_foreign_key(self):
         with self.assertRaises(sqlite3.IntegrityError):
             self.insert_contract(
@@ -174,6 +212,19 @@ class ContractMasterDbTest(unittest.TestCase):
 
 
 class ContractMasterViewLogicTest(unittest.TestCase):
+    def test_dangerous_delete_countdown_only_enables_at_zero(self):
+        self.assertFalse(can_confirm_dangerous_delete(1))
+        self.assertTrue(can_confirm_dangerous_delete(0))
+        self.assertEqual(dangerous_delete_countdown_message(5), '请等待 5 秒后确认删除。')
+        self.assertEqual(dangerous_delete_countdown_message(0), '已可确认彻底删除。')
+
+    def test_attachment_file_type_styles_use_clear_extension_categories(self):
+        self.assertEqual(get_attachment_file_type_style('contract.pdf')[0], 'PDF')
+        self.assertEqual(get_attachment_file_type_style('contract.docx')[0], 'DOC')
+        self.assertEqual(get_attachment_file_type_style('ledger.xlsx')[0], 'XLS')
+        self.assertEqual(get_attachment_file_type_style('site.png')[0], 'IMG')
+        self.assertEqual(get_attachment_file_type_icon_key('unknown.bin'), 'file')
+
     def test_contract_list_values_uses_row_values_not_dict_keys(self):
         row = {
             'contract_id': 7,
@@ -215,6 +266,26 @@ class ContractMasterViewLogicTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_contract_amount_origin('-1')
 
+    def test_required_amount_rejects_blank_and_accepts_zero(self):
+        with self.assertRaisesRegex(ValueError, '原始金额不能为空'):
+            validate_required_contract_amount_origin('')
+        self.assertEqual(validate_required_contract_amount_origin('0'), 0)
+
+    def test_batch_missing_contract_number_uses_manual_fill_placeholder(self):
+        self.assertEqual(resolve_batch_contract_no({}), '识别失败，需手工填报')
+        self.assertEqual(resolve_batch_contract_no({'contract_no': 'HT-001'}), 'HT-001')
+
+    def test_contract_list_amount_uses_wan_with_two_decimals(self):
+        self.assertEqual(format_amount_wan(619538027.62), '61,953.80')
+        self.assertEqual(format_amount_wan(0), '0.00')
+
+    def test_sign_date_is_required_and_must_be_iso_date(self):
+        self.assertEqual(validate_required_sign_date('2026-07-11'), '2026-07-11')
+        with self.assertRaisesRegex(ValueError, '签约日期不能为空'):
+            validate_required_sign_date('')
+        with self.assertRaisesRegex(ValueError, '签约日期格式无效'):
+            validate_required_sign_date('2026-02-30')
+
     def test_file_id_resolution_preserves_or_replaces_existing_file(self):
         self.assertEqual(resolve_contract_file_id(None, 'old.pdf'), 'old.pdf')
         self.assertEqual(resolve_contract_file_id('', 'old.pdf'), 'old.pdf')
@@ -223,6 +294,27 @@ class ContractMasterViewLogicTest(unittest.TestCase):
             'new.docx',
         )
         self.assertIsNone(resolve_contract_file_id(None, None))
+
+    def test_recognition_summary_separates_recognized_and_missing_fields(self):
+        recognized_labels, missing_labels = summarize_recognition({
+            'contract_no': 'HT-001',
+            'contract_name': '测试合同',
+        })
+
+        self.assertEqual(recognized_labels[:2], [('合同编号', 'HT-001'), ('合同名称', '测试合同')])
+        self.assertIn('甲方单位', missing_labels)
+        self.assertIn('付款方式', missing_labels)
+
+    def test_recognition_message_lists_recognized_and_missing_fields(self):
+        message = build_recognition_message({
+            'contract_no': 'HT-001',
+            'contract_amount_origin': '1000',
+        })
+
+        self.assertIn('已识别字段：', message)
+        self.assertIn('- 合同编号: HT-001', message)
+        self.assertIn('- 原始金额: 1000', message)
+        self.assertIn('未识别字段：', message)
 
 
 if __name__ == '__main__':

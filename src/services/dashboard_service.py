@@ -1,0 +1,109 @@
+"""UI-neutral queries for the contract dashboard."""
+
+from src.models.db_manager import db as default_db
+
+
+PERFORMANCE_STATUS_LABELS = {
+    0: '履行中',
+    1: '履约结束',
+    2: '违约结束',
+    3: '已终止',
+}
+SETTLEMENT_STATUS_LABELS = {
+    0: '未结算',
+    1: '结算中',
+    2: '已结算',
+    3: '无需结算',
+}
+
+
+def get_dashboard_data(
+    project_period_id=None,
+    project_name=None,
+    period_name=None,
+    performance_status=None,
+    settlement_status=None,
+    statistics_scope='project_period',
+    database=default_db,
+):
+    """Return dashboard metrics, distributions, progress and reusable contract rows."""
+    database.refresh_contract_rollups()
+
+    rows = database.get_contract_statistics_rows(
+        statistics_scope=statistics_scope,
+        project_period_id=project_period_id,
+        project_name=project_name,
+        period_name=period_name,
+        performance_status=performance_status,
+        settlement_status=settlement_status,
+    )
+
+    amount_keys = (
+        'contract_amount_origin',
+        'contract_amount_dynamic',
+        'settlement_amount',
+        'output_amount_confirmed',
+        'paid_amount',
+    )
+    metrics = {
+        'contract_count': len(rows),
+        'settled_contract_count': sum(
+            int(row['settlement_status']) == 2 for row in rows
+        ),
+    }
+    metrics.update({key: sum(_number(row[key]) for row in rows) for key in amount_keys})
+
+    performance_counts = {value: 0 for value in PERFORMANCE_STATUS_LABELS}
+    settlement_counts = {value: 0 for value in SETTLEMENT_STATUS_LABELS}
+    contracts = []
+    for row in rows:
+        performance_value = int(row['performance_status'])
+        settlement_value = int(row['settlement_status'])
+        if performance_value in performance_counts:
+            performance_counts[performance_value] += 1
+        if settlement_value in settlement_counts:
+            settlement_counts[settlement_value] += 1
+
+        period_parts = [row['project_name'], row['period_name']]
+        contracts.append({
+            **row,
+            'project_period': ' / '.join(part for part in period_parts if part),
+            'performance_status_label': PERFORMANCE_STATUS_LABELS.get(performance_value, '未知'),
+            'settlement_status_label': SETTLEMENT_STATUS_LABELS.get(settlement_value, '未知'),
+        })
+
+    dynamic_amount = metrics['contract_amount_dynamic']
+    progress = []
+    for key, label in (
+        ('settlement_amount', '结算金额'),
+        ('output_amount_confirmed', '确认产值'),
+        ('paid_amount', '已付款'),
+    ):
+        amount = metrics[key]
+        progress.append({
+            'key': key,
+            'label': label,
+            'amount': amount,
+            'ratio': amount / dynamic_amount if dynamic_amount > 0 else 0,
+        })
+
+    return {
+        'metrics': metrics,
+        'performance_distribution': [
+            {'value': value, 'label': label, 'count': performance_counts[value]}
+            for value, label in PERFORMANCE_STATUS_LABELS.items()
+        ],
+        'settlement_distribution': [
+            {'value': value, 'label': label, 'count': settlement_counts[value]}
+            for value, label in SETTLEMENT_STATUS_LABELS.items()
+        ],
+        'progress': progress,
+        'contracts': contracts,
+    }
+
+
+def _number(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0

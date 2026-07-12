@@ -44,6 +44,7 @@ data/*.db-*
 data/*.sqlite
 data/*.sqlite-*
 data/files/*
+data/ai_contract_review_settings.json
 !data/.gitkeep
 data/demo_attachments/*
 *.docx
@@ -62,3 +63,4 @@ htmlcov/
 # Environment variables
 .env
 .env.local
+.codebuddy/

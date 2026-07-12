@@ -7,10 +7,13 @@ from tkinter import ttk
 class DatePickerEntry(ttk.Frame):
     """Compact date entry with a dependency-free calendar popup."""
 
-    def __init__(self, parent, textvariable=None, width=14, **kwargs):
+    def __init__(self, parent, textvariable=None, width=14, entry_style=None, **kwargs):
         super().__init__(parent, **kwargs)
         self.variable = textvariable or tk.StringVar()
-        self.entry = ttk.Entry(self, textvariable=self.variable, width=width)
+        entry_options = {'textvariable': self.variable, 'width': width}
+        if entry_style:
+            entry_options['style'] = entry_style
+        self.entry = ttk.Entry(self, **entry_options)
         self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.button = ttk.Button(
             self,

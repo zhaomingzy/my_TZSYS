@@ -6,8 +6,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from src.utils.export_utils import export_treeview_to_csv
 from src.views.project_period_view import ProjectPeriodView
+from src.views.dashboard_view import DashboardView
 from src.views.contract_master_view import ContractMasterView
-from src.views.contract_non_cross_view import ContractNonCrossView
 from src.views.contract_cross_view import ContractCrossView
 from src.views.contract_supplement_view import ContractSupplementView
 from src.views.contract_change_view import ContractChangeView
@@ -26,37 +26,37 @@ class MainWindow:
         self.root.minsize(1080, 620)
         apply_app_style(self.root)
         self._setup_ui()
+        self.root.after_idle(self._maximize_window)
+
+    def _maximize_window(self):
+        """Maximize the main window after Tk has finished its initial layout."""
+        try:
+            self.root.state('zoomed')
+        except tk.TclError:
+            # Keep the configured 1400x800 geometry on platforms without zoomed state.
+            pass
 
     def _setup_ui(self):
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
 
-        # 顶部工具栏：品牌、核心入口和全局操作保持在同一视觉层级。
+        # 顶部工具栏：品牌、搜索和全局导出操作保持在同一视觉层级。
         self.toolbar = ttk.Frame(self.root, style='Toolbar.TFrame', padding=(18, 11))
         self.toolbar.grid(row=0, column=0, sticky='ew')
-        self.toolbar.columnconfigure(3, weight=1)
+        self.toolbar.columnconfigure(1, weight=1)
 
         brand = ttk.Frame(self.toolbar, style='Toolbar.TFrame')
         brand.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, 24))
         ttk.Label(brand, text='综合台账管理系统', style='AppTitle.TLabel').pack(anchor='w')
         ttk.Label(brand, text='合同数据集中管理 · 过程记录可追溯', style='AppSubtitle.TLabel').pack(anchor='w', pady=(2, 0))
 
-        self.btn_upload = ttk.Button(
-            self.toolbar,
-            text='批量识别导入',
-            width=12,
-            command=self.on_batch_recognize_import,
-            style='Accent.TButton',
-        )
-        self.btn_upload.grid(row=0, column=1, rowspan=2, sticky='w', padx=(0, 16))
-
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(self.toolbar, textvariable=self.search_var, width=32)
-        self.search_entry.grid(row=0, column=3, rowspan=2, sticky='ew', padx=(0, 6))
+        self.search_entry.grid(row=0, column=1, rowspan=2, sticky='ew', padx=(0, 6))
         self.search_entry.bind('<Return>', self.on_search)
-        ttk.Button(self.toolbar, text='搜索', command=self.on_search, style='Primary.TButton').grid(row=0, column=4, rowspan=2, sticky='w', padx=(0, 12))
-        ttk.Button(self.toolbar, text='导出合同', command=self.on_export_contracts).grid(row=0, column=5, rowspan=2, sticky='w', padx=(0, 6))
-        ttk.Button(self.toolbar, text='导出当前', command=self.on_export_current_view).grid(row=0, column=6, rowspan=2, sticky='w')
+        ttk.Button(self.toolbar, text='搜索', command=self.on_search, style='Primary.TButton').grid(row=0, column=2, rowspan=2, sticky='w', padx=(0, 12))
+        ttk.Button(self.toolbar, text='导出合同', command=self.on_export_contracts).grid(row=0, column=3, rowspan=2, sticky='w', padx=(0, 6))
+        ttk.Button(self.toolbar, text='导出当前', command=self.on_export_current_view).grid(row=0, column=4, rowspan=2, sticky='w')
 
         # 主体
         self.main_frame = ttk.Frame(self.root, padding=(14, 14, 14, 12))
@@ -70,9 +70,9 @@ class MainWindow:
         ttk.Label(self.nav_frame, text='业务模块', style='NavTitle.TLabel').pack(anchor='w', padx=8, pady=(0, 8))
 
         nav_items = [
+            ('仪表看板', 'dashboard'),
             ('合同台账', 'contract'),
-            ('非跨期台账', 'non_cross'),
-            ('跨期台账', 'cross'),
+            ('跨期分摊', 'cross'),
             ('补充合同', 'supplement'),
             ('变更签证', 'change'),
             ('结算台账', 'settlement'),
@@ -103,13 +103,51 @@ class MainWindow:
         content_header.grid(row=0, column=0, sticky='ew', pady=(0, 10))
         ttk.Label(content_header, textvariable=self.content_title_var, style='PageTitle.TLabel').pack(anchor='w')
         ttk.Label(content_header, textvariable=self.content_hint_var, style='PageHint.TLabel').pack(anchor='w', pady=(2, 0))
-        self.content_body = ttk.Frame(self.content_frame)
-        self.content_body.grid(row=1, column=0, sticky='nsew')
+        content_viewport = ttk.Frame(self.content_frame)
+        content_viewport.grid(row=1, column=0, sticky='nsew')
+        content_viewport.columnconfigure(0, weight=1)
+        content_viewport.rowconfigure(0, weight=1)
+
+        self.content_canvas = tk.Canvas(
+            content_viewport,
+            background='#F2F2F7',
+            highlightthickness=0,
+        )
+        self.content_canvas.grid(row=0, column=0, sticky='nsew')
+        self.content_v_scrollbar = ttk.Scrollbar(
+            content_viewport,
+            orient=tk.VERTICAL,
+            command=self.content_canvas.yview,
+        )
+        self.content_v_scrollbar.grid(row=0, column=1, sticky='ns')
+        self.content_h_scrollbar = ttk.Scrollbar(
+            content_viewport,
+            orient=tk.HORIZONTAL,
+            command=self.content_canvas.xview,
+        )
+        self.content_h_scrollbar.grid(row=1, column=0, sticky='ew')
+        self.content_canvas.configure(
+            yscrollcommand=self._set_content_v_scrollbar,
+            xscrollcommand=self._set_content_h_scrollbar,
+        )
+        self.content_v_scrollbar.grid_remove()
+        self.content_h_scrollbar.grid_remove()
+
+        self.content_body = ttk.Frame(self.content_canvas)
+        self.content_window = self.content_canvas.create_window(
+            (0, 0),
+            window=self.content_body,
+            anchor='nw',
+        )
+        self.content_body.bind('<Configure>', self._update_content_scrollregion)
+        self.content_canvas.bind('<Configure>', self._resize_content_window)
+        self.root.bind('<MouseWheel>', self._on_content_mousewheel, add='+')
+        self.root.bind('<Shift-MouseWheel>', self._on_content_shift_mousewheel, add='+')
 
         # 默认进入高频业务模块，项目分期作为低频主数据维护入口放在导航底部。
         self.current_view = None
         self.current_view_instance = None
-        self.switch_view('contract')
+        self.switch_view('dashboard')
 
     def switch_view(self, view_key):
         """切换视图"""
@@ -118,14 +156,14 @@ class MainWindow:
             child.destroy()
 
         page_meta = {
+            'dashboard': ('仪表看板', '按项目分期与业务状态查看合同规模、金额进度和图表。'),
             'project_period': ('项目分期', '维护项目与分期基础信息，为各类合同台账提供归属依据。'),
             'contract': ('合同台账', '集中维护合同主档、履约状态与归档附件。'),
-            'non_cross': ('非跨期台账', '查看非跨期合同的业务视图与金额汇总。'),
-            'cross': ('跨期台账', '维护跨期合同及其项目分期分摊明细。'),
+            'cross': ('跨期分摊', '按项目分期维护跨期合同的分摊比例与分析金额。'),
             'supplement': ('补充合同', '登记补充协议及其对合同金额的影响。'),
-            'change': ('变更签证', '记录合同变更、签证内容和审批状态。'),
-            'settlement': ('结算台账', '管理结算资料、金额与结算状态。'),
-            'payment': ('产值付款', '跟踪付款申请、确认产值与支付进度。'),
+            'change': ('变更签证', '记录合同变更、签证内容和增减金额。'),
+            'settlement': ('结算台账', '管理已生效的结算资料和结算金额。'),
+            'payment': ('产值付款', '登记已完成的付款与确认产值数据。'),
             'export_center': ('导出中心', '选择合同汇总字段和筛选口径，预览确认后导出 CSV。'),
         }
         title, hint = page_meta.get(view_key, ('业务模块', ''))
@@ -133,12 +171,12 @@ class MainWindow:
         self.content_hint_var.set(hint)
 
         self.current_view_instance = None
-        if view_key == 'project_period':
+        if view_key == 'dashboard':
+            self.current_view_instance = DashboardView(self.content_body)
+        elif view_key == 'project_period':
             self.current_view_instance = ProjectPeriodView(self.content_body)
         elif view_key == 'contract':
             self.current_view_instance = ContractMasterView(self.content_body)
-        elif view_key == 'non_cross':
-            self.current_view_instance = ContractNonCrossView(self.content_body)
         elif view_key == 'cross':
             self.current_view_instance = ContractCrossView(self.content_body)
         elif view_key == 'supplement':
@@ -160,11 +198,97 @@ class MainWindow:
         for key, button in self.nav_buttons.items():
             button.configure(style='Active.Nav.TButton' if key == view_key else 'Nav.TButton')
         apply_action_button_hierarchy(self.content_body)
+        self.content_canvas.xview_moveto(0)
+        self.content_canvas.yview_moveto(0)
+        self.root.after_idle(self._sync_content_size)
 
-    def on_batch_recognize_import(self):
-        """Open the contract-ledger batch import workflow from the toolbar."""
-        self.switch_view('contract')
-        self.current_view_instance.on_batch_recognize_import()
+    def _update_content_scrollregion(self, _event=None):
+        self._sync_content_size()
+
+    def _resize_content_window(self, _event=None):
+        self._sync_content_size()
+
+    def _sync_content_size(self):
+        """Keep the page at least viewport-sized while preserving overflow for scrolling."""
+        if not self.content_body.winfo_exists():
+            return
+        self.content_body.update_idletasks()
+        viewport_width = max(self.content_canvas.winfo_width(), 1)
+        viewport_height = max(self.content_canvas.winfo_height(), 1)
+        content_width = max(self.content_body.winfo_reqwidth(), viewport_width)
+        content_height = max(self.content_body.winfo_reqheight(), viewport_height)
+        self.content_canvas.itemconfigure(
+            self.content_window,
+            width=content_width,
+            height=content_height,
+        )
+        self.content_canvas.configure(
+            scrollregion=(0, 0, content_width, content_height),
+        )
+        self._update_content_scrollbar_visibility()
+
+    def _set_content_v_scrollbar(self, first, last):
+        self.content_v_scrollbar.set(first, last)
+        self._set_content_scrollbar_visible(
+            self.content_v_scrollbar,
+            float(first) > 0 or float(last) < 1,
+        )
+
+    def _set_content_h_scrollbar(self, first, last):
+        self.content_h_scrollbar.set(first, last)
+        self._set_content_scrollbar_visible(
+            self.content_h_scrollbar,
+            float(first) > 0 or float(last) < 1,
+        )
+
+    def _set_content_scrollbar_visible(self, scrollbar, visible):
+        if visible:
+            scrollbar.grid()
+        else:
+            scrollbar.grid_remove()
+
+    def _update_content_scrollbar_visibility(self):
+        """Keep the main-page scrollbars out of sight until a page really overflows."""
+        required_width = self.content_body.winfo_reqwidth()
+        required_height = self.content_body.winfo_reqheight()
+        viewport_width = max(self.content_canvas.winfo_width(), 1)
+        viewport_height = max(self.content_canvas.winfo_height(), 1)
+        self._set_content_scrollbar_visible(
+            self.content_h_scrollbar,
+            required_width > viewport_width,
+        )
+        self._set_content_scrollbar_visible(
+            self.content_v_scrollbar,
+            required_height > viewport_height,
+        )
+
+    def _pointer_is_over_content(self):
+        pointer_x = self.root.winfo_pointerx()
+        pointer_y = self.root.winfo_pointery()
+        canvas_x = self.content_canvas.winfo_rootx()
+        canvas_y = self.content_canvas.winfo_rooty()
+        return (
+            canvas_x <= pointer_x < canvas_x + self.content_canvas.winfo_width()
+            and canvas_y <= pointer_y < canvas_y + self.content_canvas.winfo_height()
+        )
+
+    @staticmethod
+    def _widget_uses_own_mousewheel(widget):
+        return isinstance(widget, (ttk.Treeview, tk.Text))
+
+    def _on_content_mousewheel(self, event):
+        if not self._pointer_is_over_content() or self._widget_uses_own_mousewheel(event.widget):
+            return None
+        units = -1 if event.delta > 0 else 1
+        self.content_canvas.yview_scroll(units * 3, 'units')
+        return 'break'
+
+    def _on_content_shift_mousewheel(self, event):
+        if not self._pointer_is_over_content() or self._widget_uses_own_mousewheel(event.widget):
+            return None
+        units = -1 if event.delta > 0 else 1
+        self.content_canvas.xview_scroll(units * 3, 'units')
+        return 'break'
 
     def on_search(self, *args):
         keyword = self.search_var.get().strip()

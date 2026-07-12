@@ -19,7 +19,7 @@ EXPECTED_DICT_COUNTS = {
     'performance_status': 4,
     'project_period_status': 3,
     'recognition_status': 4,
-    'settlement_status': 3,
+    'settlement_status': 4,
 }
 
 
@@ -62,6 +62,44 @@ class DatabaseInitializationTest(unittest.TestCase):
                 db.execute_query('SELECT COUNT(*) AS cnt FROM dict_config')[0]['cnt'],
                 sum(EXPECTED_DICT_COUNTS.values()),
             )
+        finally:
+            db.close()
+
+    def test_existing_contract_master_is_migrated_with_nullable_settlement_required(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.executescript('''
+                CREATE TABLE project_period (
+                    project_period_id INTEGER PRIMARY KEY,
+                    project_name TEXT NOT NULL,
+                    project_period_code TEXT NOT NULL
+                );
+                CREATE TABLE contract_master (
+                    contract_id INTEGER PRIMARY KEY,
+                    project_period_id INTEGER NOT NULL,
+                    contract_no TEXT NOT NULL,
+                    contract_name TEXT NOT NULL,
+                    is_cross_period INTEGER DEFAULT 0
+                );
+                INSERT INTO project_period VALUES (1, '测试项目', 'TEST-01');
+                INSERT INTO contract_master VALUES (1, 1, 'HT-001', '历史合同', 0);
+            ''')
+            conn.commit()
+        finally:
+            conn.close()
+
+        db = DatabaseManager(self.db_path)
+        try:
+            conn = db.connect()
+            columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)')}
+            self.assertIn('settlement_required', columns)
+            self.assertIn('ocr_review_status', columns)
+            self.assertIsNone(conn.execute(
+                'SELECT settlement_required FROM contract_master WHERE contract_id = 1'
+            ).fetchone()[0])
+            self.assertIsNone(conn.execute(
+                'SELECT ocr_review_status FROM contract_master WHERE contract_id = 1'
+            ).fetchone()[0])
         finally:
             db.close()
 

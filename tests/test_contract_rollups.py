@@ -48,7 +48,7 @@ class ContractRollupTest(unittest.TestCase):
         )
         return rows[0]
 
-    def test_refresh_contract_rollups_uses_conservative_status_rules(self):
+    def test_refresh_contract_rollups_treats_recorded_rows_as_effective(self):
         self.db.execute_write(
             '''
             INSERT INTO contract_supplement (
@@ -140,10 +140,10 @@ class ContractRollupTest(unittest.TestCase):
 
         self.assertEqual(refreshed, 1)
         row = self.get_contract()
-        self.assertEqual(float(row['contract_amount_dynamic']), 1125)
+        self.assertEqual(float(row['contract_amount_dynamic']), 2154)
         self.assertEqual(float(row['settlement_amount']), 450)
         self.assertEqual(float(row['output_amount_confirmed']), 150)
-        self.assertEqual(float(row['paid_amount']), 80)
+        self.assertEqual(float(row['paid_amount']), 150)
 
     def test_contract_detail_exposes_downstream_amounts_for_read_only_master_view(self):
         self.db.execute_write(

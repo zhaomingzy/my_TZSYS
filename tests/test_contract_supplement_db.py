@@ -118,7 +118,7 @@ class ContractSupplementDbTest(unittest.TestCase):
         self.assertEqual(updated['supplement_type'], 9)
         self.assertEqual(float(updated['supplement_amount']), 99)
         self.assertEqual(updated['affects_origin_amount'], 0)
-        self.assertEqual(updated['status'], 0)
+        self.assertEqual(updated['status'], 1)
         self.assertEqual(updated['file_id'], '13')
 
         rows = get_contract_supplements(self.db)

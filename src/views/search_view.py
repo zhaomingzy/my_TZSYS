@@ -55,6 +55,9 @@ class SearchResultWindow:
         self.tree.column('contract_id', width=60, anchor=tk.CENTER)
         self.tree.column('contract_name', width=180)
         self.tree.column('project_period', width=170)
+        self.tree['displaycolumns'] = tuple(
+            column for column in columns if column != 'contract_id'
+        )
 
         scrollbar = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)

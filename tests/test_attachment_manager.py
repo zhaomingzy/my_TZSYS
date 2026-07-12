@@ -9,7 +9,12 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from src.models.attachment_manager import create_attachment_record, get_file_metadata
+from src.models.attachment_manager import (
+    create_attachment_record,
+    delete_attachment_record,
+    get_file_metadata,
+    list_attachments,
+)
 from src.models.db_manager import DatabaseManager
 
 
@@ -110,6 +115,49 @@ class AttachmentManagerTest(unittest.TestCase):
         self.assertNotEqual(first['file_path'], second['file_path'])
         self.assertTrue(os.path.exists(first['file_path']))
         self.assertTrue(os.path.exists(second['file_path']))
+
+    def test_list_attachments_returns_rows_for_related_record(self):
+        first_path = self.write_source_file('a.pdf', b'a')
+        second_path = self.write_source_file('b.pdf', b'bb')
+        create_attachment_record(
+            first_path,
+            related_table='contract_master',
+            related_id=9,
+            upload_dir=self.upload_dir,
+            database=self.db,
+            now=datetime(2026, 7, 9),
+        )
+        create_attachment_record(
+            second_path,
+            related_table='contract_master',
+            related_id=9,
+            upload_dir=self.upload_dir,
+            database=self.db,
+            now=datetime(2026, 7, 9),
+        )
+
+        attachments = list_attachments('contract_master', 9, database=self.db)
+
+        self.assertEqual(len(attachments), 2)
+        self.assertEqual({row['file_name'] for row in attachments}, {'a.pdf', 'b.pdf'})
+
+    def test_delete_attachment_removes_record_and_managed_file(self):
+        source_path = self.write_source_file('remove-me.pdf', b'remove')
+        created = create_attachment_record(
+            source_path,
+            related_table='contract_master',
+            related_id=9,
+            upload_dir=self.upload_dir,
+            database=self.db,
+            now=datetime(2026, 7, 9),
+        )
+
+        deleted = delete_attachment_record(created['attachment_id'], database=self.db)
+
+        self.assertIsNotNone(deleted)
+        self.assertTrue(deleted['file_removed'])
+        self.assertIsNone(self.get_attachment(created['attachment_id']))
+        self.assertFalse(os.path.exists(created['file_path']))
 
 
 if __name__ == '__main__':

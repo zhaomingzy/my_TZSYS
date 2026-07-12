@@ -14,7 +14,7 @@ from src.models.db_manager import db
 from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
-SETTLEMENT_STATUS = {'未结算': 0, '结算中': 1, '已结算': 2}
+SETTLEMENT_STATUS = {'未结算': 0, '结算中': 1, '已结算': 2, '无需结算': 3}
 SETTLEMENT_STATUS_LABELS = {value: key for key, value in SETTLEMENT_STATUS.items()}
 DATE_PATTERN = re.compile(r'^\d{4}[-/]\d{1,2}[-/]\d{1,2}$')
 
@@ -27,7 +27,6 @@ LIST_COLUMNS = (
     'project_period',
     'settlement_amount',
     'settlement_date',
-    'settlement_status_label',
     'updated_at',
 )
 LIST_HEADERS = (
@@ -39,7 +38,6 @@ LIST_HEADERS = (
     '项目分期',
     '结算金额',
     '结算日期',
-    '状态',
     '更新时间',
 )
 NUMERIC_LIST_COLUMNS = {'settlement_id', 'settlement_amount'}
@@ -155,6 +153,26 @@ def get_contract_project_period_id(database, contract_id):
     return rows[0]['project_period_id'] if rows else None
 
 
+def sync_contract_settlement_status(database, contract_id):
+    """A contract is settled whenever at least one settlement record exists."""
+    rows = database.execute_query(
+        'SELECT 1 FROM contract_settlement WHERE contract_id = ? LIMIT 1',
+        (contract_id,),
+    )
+    master = database.execute_query(
+        'SELECT settlement_required FROM contract_master WHERE contract_id = ?', (contract_id,)
+    )
+    master_status = (
+        SETTLEMENT_STATUS['无需结算']
+        if master and master[0]['settlement_required'] == 0
+        else SETTLEMENT_STATUS['已结算'] if rows else SETTLEMENT_STATUS['未结算']
+    )
+    database.execute_write(
+        'UPDATE contract_master SET settlement_status = ?, updated_at = CURRENT_TIMESTAMP WHERE contract_id = ?',
+        (master_status, contract_id),
+    )
+
+
 def get_settlement_rows(database=db):
     return database.execute_query(
         '''
@@ -168,7 +186,7 @@ def get_settlement_rows(database=db):
             s.settlement_date,
             s.settlement_status,
             CASE s.settlement_status WHEN 0 THEN '未结算'
-                WHEN 1 THEN '结算中' WHEN 2 THEN '已结算' ELSE '' END
+                WHEN 1 THEN '结算中' WHEN 2 THEN '已结算' WHEN 3 THEN '无需结算' ELSE '' END
                 AS settlement_status_label,
             s.settlement_basis,
             s.file_id,
@@ -197,7 +215,7 @@ def get_settlement_detail(database, settlement_id):
         SELECT
             s.*,
             CASE s.settlement_status WHEN 0 THEN '未结算'
-                WHEN 1 THEN '结算中' WHEN 2 THEN '已结算' ELSE '' END
+                WHEN 1 THEN '结算中' WHEN 2 THEN '已结算' WHEN 3 THEN '无需结算' ELSE '' END
                 AS settlement_status_label,
             c.contract_no,
             c.contract_name,
@@ -239,7 +257,7 @@ def save_settlement(database, values, settlement_id=None):
         values.get('settlement_name', ''),
         values.get('settlement_amount', 0),
         values.get('settlement_date', ''),
-        values.get('settlement_status', 0),
+        SETTLEMENT_STATUS['已结算'],
         values.get('settlement_basis', ''),
         values.get('file_id'),
         values.get('remark', ''),
@@ -277,8 +295,10 @@ def save_settlement(database, values, settlement_id=None):
         )
 
     database.refresh_contract_rollups(values['contract_id'])
+    sync_contract_settlement_status(database, values['contract_id'])
     if old_contract_id and old_contract_id != values['contract_id']:
         database.refresh_contract_rollups(old_contract_id)
+        sync_contract_settlement_status(database, old_contract_id)
     return settlement_id
 
 
@@ -292,7 +312,9 @@ def delete_settlement(database, settlement_id):
         (settlement_id,),
     )
     if rows:
-        database.refresh_contract_rollups(rows[0]['contract_id'])
+        contract_id = rows[0]['contract_id']
+        database.refresh_contract_rollups(contract_id)
+        sync_contract_settlement_status(database, contract_id)
 
 
 def calculate_contract_settlement_total(database, contract_id):
@@ -332,7 +354,7 @@ class SettlementEntryDialog:
         self.fields = {}
         definitions = [
             ('合同选择', 0, 0), ('结算编号', 0, 1), ('结算名称', 0, 2),
-            ('结算金额', 1, 0), ('结算日期', 1, 1), ('结算状态', 1, 2),
+            ('结算金额', 1, 0), ('结算日期', 1, 1),
         ]
         for label, row, col in definitions:
             ttk.Label(form, text=f'{label}:').grid(row=row, column=col * 2, sticky=tk.E, padx=4, pady=4)
@@ -342,15 +364,11 @@ class SettlementEntryDialog:
         self.load_contracts()
 
         for label, row, col in definitions:
-            if label in ('合同选择', '结算状态'):
+            if label == '合同选择':
                 continue
             entry = ttk.Entry(form, width=22)
             entry.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
             self.fields[label] = entry
-
-        self.status_combo = ttk.Combobox(form, values=tuple(SETTLEMENT_STATUS), width=20, state='readonly')
-        self.status_combo.set('未结算')
-        self.status_combo.grid(row=1, column=5, sticky=tk.EW, padx=4, pady=4)
 
         ttk.Label(form, text='结算依据:').grid(row=2, column=0, sticky=tk.NE, padx=4, pady=4)
         self.basis_text = tk.Text(form, height=4, width=40, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1)
@@ -402,7 +420,6 @@ class SettlementEntryDialog:
         for label, value in values.items():
             self.fields[label].delete(0, tk.END)
             self.fields[label].insert(0, '' if value is None else str(value))
-        self.status_combo.set(SETTLEMENT_STATUS_LABELS.get(row['settlement_status'], '未结算'))
         self.basis_text.insert('1.0', row['settlement_basis'] or '')
         self.remark_text.insert('1.0', row['remark'] or '')
         self.existing_file_id = row['file_id']
@@ -442,7 +459,7 @@ class SettlementEntryDialog:
             'settlement_name': settlement_name,
             'settlement_amount': settlement_amount,
             'settlement_date': settlement_date,
-            'settlement_status': SETTLEMENT_STATUS.get(self.status_combo.get(), 0),
+            'settlement_status': SETTLEMENT_STATUS['已结算'],
             'settlement_basis': self.basis_text.get('1.0', tk.END).strip(),
             'file_id': self.existing_file_id,
             'remark': self.remark_text.get('1.0', tk.END).strip(),
@@ -516,6 +533,9 @@ class ContractSettlementView:
         self.tree.column('project_period', width=180)
         self.tree.column('settlement_amount', width=110, anchor=tk.E)
         self.tree.column('updated_at', width=155)
+        self.tree['displaycolumns'] = tuple(
+            column for column in self.columns if column != 'settlement_id'
+        )
 
         v_scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         v_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
@@ -527,7 +547,7 @@ class ContractSettlementView:
     def build_detail_fields(self, parent):
         sections = [
             ('基础信息', [
-                ('结算编号', 'settlement_no'), ('结算名称', 'settlement_name'), ('结算状态', 'settlement_status_label'),
+                ('结算编号', 'settlement_no'), ('结算名称', 'settlement_name'),
                 ('结算金额', 'settlement_amount'), ('结算日期', 'settlement_date'), ('附件编号', 'file_id'),
                 ('原合同编号', 'contract_no'), ('原合同名称', 'contract_name'), ('项目名称', 'project_name'),
                 ('分期名称', 'period_name'), ('分期编码', 'project_period_code'),

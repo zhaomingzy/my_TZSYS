@@ -77,6 +77,9 @@ class ProjectPeriodView:
         self.tree.column('period_name', width=120)
         self.tree.column('project_period_code', width=120)
         self.tree.column('project_period_status', width=80)
+        self.tree['displaycolumns'] = tuple(
+            column for column in columns if column != 'project_period_id'
+        )
 
         scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.tree.yview)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)

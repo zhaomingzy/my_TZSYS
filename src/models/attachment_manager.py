@@ -117,3 +117,51 @@ def bind_attachment(attachment_id, related_table, related_id, database=default_d
            WHERE attachment_id = ?''',
         (related_table, related_id, attachment_id),
     )
+
+
+def list_attachments(related_table, related_id, database=default_db):
+    if not related_table:
+        raise ValueError('related_table is required')
+    if related_id in (None, ''):
+        return []
+    return database.execute_query(
+        '''SELECT attachment_id, file_path, file_name, file_type, file_size,
+                  related_table, related_id, uploaded_at, description
+           FROM attachment
+           WHERE related_table = ? AND related_id = ?
+           ORDER BY uploaded_at DESC, attachment_id DESC''',
+        (related_table, related_id),
+    )
+
+
+def get_attachment(attachment_id, database=default_db):
+    if not attachment_id:
+        return None
+    rows = database.execute_query(
+        '''SELECT attachment_id, file_path, file_name, file_type, file_size,
+                  related_table, related_id, uploaded_at, description
+           FROM attachment
+           WHERE attachment_id = ?''',
+        (attachment_id,),
+    )
+    return rows[0] if rows else None
+
+
+def delete_attachment_record(attachment_id, database=default_db, remove_file=True):
+    """Delete an attachment row and its managed file when no row still uses it."""
+    attachment = get_attachment(attachment_id, database=database)
+    if not attachment:
+        return None
+
+    database.execute_write('DELETE FROM attachment WHERE attachment_id = ?', (attachment_id,))
+    file_removed = False
+    if remove_file and attachment['file_path']:
+        shared_rows = database.execute_query(
+            'SELECT 1 FROM attachment WHERE file_path = ? LIMIT 1',
+            (attachment['file_path'],),
+        )
+        if not shared_rows and os.path.isfile(attachment['file_path']):
+            os.remove(attachment['file_path'])
+            file_removed = True
+
+    return {**attachment, 'file_removed': file_removed}

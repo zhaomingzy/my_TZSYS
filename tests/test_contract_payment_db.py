@@ -12,6 +12,7 @@ if PROJECT_ROOT not in sys.path:
 from src.models.db_manager import DatabaseManager
 from src.views.contract_payment_view import (
     delete_contract_payment,
+    get_new_payment_defaults,
     get_payment,
     get_payment_detail,
     get_payment_rows,
@@ -19,6 +20,7 @@ from src.views.contract_payment_view import (
     parse_non_negative_amount,
     save_contract_payment,
     sort_payment_rows,
+    validate_contract_payment_deletion,
 )
 
 
@@ -64,13 +66,9 @@ class ContractPaymentDbTest(unittest.TestCase):
     def base_payment_values(self, **overrides):
         values = {
             'contract_id': self.contract_id,
-            'payment_batch_no': 'PAY-001',
-            'before_payment_confirmed_output_amount': '300.50',
-            'before_payment_paid_amount': '180.25',
             'current_application_amount': '88.80',
             'current_confirmed_output_amount': '95.60',
             'payment_date': '2026-07-09',
-            'payment_method': '银行转账',
             'payment_status': 0,
             'file_id': 'payment.pdf',
             'remark': 'first payment',
@@ -85,8 +83,9 @@ class ContractPaymentDbTest(unittest.TestCase):
         self.assertIsNotNone(inserted)
         self.assertEqual(inserted['contract_id'], self.contract_id)
         self.assertEqual(inserted['project_period_id'], self.period_id)
-        self.assertEqual(float(inserted['before_payment_confirmed_output_amount']), 300.50)
-        self.assertEqual(float(inserted['before_payment_paid_amount']), 180.25)
+        self.assertEqual(inserted['payment_batch_no'], '第一次')
+        self.assertEqual(float(inserted['before_payment_confirmed_output_amount']), 0)
+        self.assertEqual(float(inserted['before_payment_paid_amount']), 0)
         self.assertEqual(float(inserted['current_application_amount']), 88.80)
         self.assertEqual(float(inserted['current_confirmed_output_amount']), 95.60)
 
@@ -94,9 +93,6 @@ class ContractPaymentDbTest(unittest.TestCase):
             self.db,
             self.base_payment_values(
                 contract_id=self.other_contract_id,
-                payment_batch_no='PAY-002',
-                before_payment_confirmed_output_amount='700',
-                before_payment_paid_amount='500',
                 current_application_amount='120',
                 current_confirmed_output_amount='140',
                 payment_status=2,
@@ -107,10 +103,10 @@ class ContractPaymentDbTest(unittest.TestCase):
         updated = get_payment(self.db, payment_id)
         self.assertEqual(updated['contract_id'], self.other_contract_id)
         self.assertEqual(updated['project_period_id'], self.other_period_id)
-        self.assertEqual(updated['payment_batch_no'], 'PAY-002')
+        self.assertEqual(updated['payment_batch_no'], '第一次')
         self.assertEqual(updated['file_id'], 'payment.pdf')
-        self.assertEqual(float(updated['before_payment_confirmed_output_amount']), 700)
-        self.assertEqual(float(updated['before_payment_paid_amount']), 500)
+        self.assertEqual(float(updated['before_payment_confirmed_output_amount']), 0)
+        self.assertEqual(float(updated['before_payment_paid_amount']), 0)
         self.assertEqual(float(updated['current_application_amount']), 120)
         self.assertEqual(float(updated['current_confirmed_output_amount']), 140)
         self.assertEqual(updated['payment_status'], 2)
@@ -119,7 +115,6 @@ class ContractPaymentDbTest(unittest.TestCase):
             self.db,
             self.base_payment_values(
                 contract_id=self.other_contract_id,
-                payment_batch_no='PAY-003',
                 file_id='replacement.pdf',
             ),
             payment_application_id=payment_id,
@@ -129,12 +124,64 @@ class ContractPaymentDbTest(unittest.TestCase):
         delete_contract_payment(self.db, payment_id)
         self.assertIsNone(get_payment(self.db, payment_id))
 
+    def test_new_payment_uses_master_totals_and_next_batch(self):
+        first_id = save_contract_payment(self.db, self.base_payment_values())
+        first = get_payment(self.db, first_id)
+        self.assertEqual(first['payment_batch_no'], '第一次')
+
+        defaults = get_new_payment_defaults(self.db, self.contract_id)
+        self.assertEqual(defaults['payment_batch_no'], '第二次')
+        self.assertEqual(defaults['before_payment_confirmed_output_amount'], 95.60)
+        self.assertEqual(defaults['before_payment_paid_amount'], 88.80)
+
+        second_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(
+                payment_batch_no='手工批次不会保存',
+                before_payment_confirmed_output_amount='999',
+                before_payment_paid_amount='999',
+                current_application_amount='10',
+                current_confirmed_output_amount='12',
+            ),
+        )
+        second = get_payment(self.db, second_id)
+        self.assertEqual(second['payment_batch_no'], '第二次')
+        self.assertEqual(float(second['before_payment_confirmed_output_amount']), 95.60)
+        self.assertEqual(float(second['before_payment_paid_amount']), 88.80)
+
+    def test_only_last_payment_record_for_each_contract_can_be_deleted(self):
+        first_id = save_contract_payment(self.db, self.base_payment_values())
+        second_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(current_application_amount='10', current_confirmed_output_amount='12'),
+        )
+        other_contract_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(
+                contract_id=self.other_contract_id,
+                current_application_amount='15',
+                current_confirmed_output_amount='16',
+            ),
+        )
+
+        with self.assertRaisesRegex(ValueError, '仅可删除最后一次的付款记录'):
+            validate_contract_payment_deletion(self.db, first_id)
+        with self.assertRaisesRegex(ValueError, '仅可删除最后一次的付款记录'):
+            delete_contract_payment(self.db, first_id)
+        self.assertIsNotNone(get_payment(self.db, first_id))
+        self.assertIsNotNone(get_payment(self.db, second_id))
+
+        delete_contract_payment(self.db, second_id)
+        self.assertIsNone(get_payment(self.db, second_id))
+        self.assertIsNotNone(get_payment(self.db, first_id))
+
+        delete_contract_payment(self.db, other_contract_id)
+        self.assertIsNone(get_payment(self.db, other_contract_id))
+
     def test_payment_detail_read_supports_selection_backfill(self):
         payment_id = save_contract_payment(
             self.db,
             self.base_payment_values(
-                payment_batch_no='PAY-DETAIL',
-                payment_method='Bank transfer',
                 remark='detail remark',
             ),
         )
@@ -145,15 +192,17 @@ class ContractPaymentDbTest(unittest.TestCase):
         self.assertEqual(detail['contract_no'], 'HT-PAY-001')
         self.assertEqual(detail['contract_name'], 'Payment Contract')
         self.assertEqual(detail['project_period'], 'Project Alpha / Phase 1 [ALPHA-P1]')
-        self.assertEqual(detail['payment_status_label'], '待审核')
-        self.assertEqual(detail['payment_method'], 'Bank transfer')
+        self.assertEqual(detail['payment_status_label'], '已付款')
         self.assertEqual(detail['remark'], 'detail remark')
+        self.assertEqual(float(detail['contract_amount_origin']), 1000)
+        self.assertEqual(float(detail['contract_amount_dynamic']), 1000)
+        self.assertEqual(float(detail['contract_paid_amount']), 88.80)
+        self.assertEqual(float(detail['contract_output_amount_confirmed']), 95.60)
 
     def test_payment_list_values_and_sorting_use_row_data(self):
         first_id = save_contract_payment(
             self.db,
             self.base_payment_values(
-                payment_batch_no='PAY-SMALL',
                 current_application_amount='9',
                 payment_date='2026-07-02',
             ),
@@ -161,7 +210,6 @@ class ContractPaymentDbTest(unittest.TestCase):
         second_id = save_contract_payment(
             self.db,
             self.base_payment_values(
-                payment_batch_no='PAY-LARGE',
                 current_application_amount='100',
                 payment_date='2026-07-01',
             ),
@@ -170,9 +218,21 @@ class ContractPaymentDbTest(unittest.TestCase):
 
         values = payment_list_values(
             next(row for row in rows if row['payment_application_id'] == first_id),
-            ('payment_application_id', 'payment_batch_no', 'current_application_amount'),
+            (
+                'payment_application_id',
+                'payment_batch_no',
+                'current_application_amount',
+                'cumulative_paid_amount',
+                'cumulative_confirmed_output_amount',
+            ),
         )
-        self.assertEqual(values, (first_id, 'PAY-SMALL', '9.00'))
+        self.assertEqual(values, (first_id, '第一次', '¥9.00', '¥9.00', '¥95.60'))
+
+        detail = get_payment_detail(self.db, first_id)
+        self.assertEqual(
+            float(detail['current_confirmed_output_amount']),
+            float(next(row for row in rows if row['payment_application_id'] == first_id)['current_confirmed_output_amount']),
+        )
 
         self.assertEqual(
             [row['payment_application_id'] for row in sort_payment_rows(rows, 'current_application_amount')],
@@ -182,10 +242,15 @@ class ContractPaymentDbTest(unittest.TestCase):
             [row['payment_application_id'] for row in sort_payment_rows(rows, 'payment_date')],
             [second_id, first_id],
         )
+        self.assertEqual(
+            [row['payment_application_id'] for row in sort_payment_rows(rows, 'cumulative_paid_amount')],
+            [first_id, second_id],
+        )
 
     def test_negative_amounts_are_rejected(self):
+        self.assertEqual(parse_non_negative_amount('¥1,234.50', '本条实付款金额'), 1234.50)
         with self.assertRaises(ValueError):
-            parse_non_negative_amount('-0.01', '本条申请付款金额')
+            parse_non_negative_amount('-0.01', '本条实付款金额')
         with self.assertRaises(ValueError):
             save_contract_payment(
                 self.db,

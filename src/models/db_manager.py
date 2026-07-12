@@ -111,8 +111,14 @@ CONTRACT_EXPORT_FIELDS = (
         'label': '结算状态',
         'expr': (
             "CASE c.settlement_status WHEN 0 THEN '未结算' WHEN 1 THEN '结算中' "
-            "WHEN 2 THEN '已结算' ELSE '' END"
+            "WHEN 2 THEN '已结算' WHEN 3 THEN '无需结算' ELSE '' END"
         ),
+        'default': False,
+    },
+    {
+        'key': 'settlement_required_label',
+        'label': '是否需结算',
+        'expr': "CASE c.settlement_required WHEN 1 THEN '是' WHEN 0 THEN '否' ELSE '' END",
         'default': False,
     },
     {
@@ -128,6 +134,15 @@ CONTRACT_EXPORT_FIELDS = (
         'default': False,
     },
 )
+
+CROSS_ALLOCATION_FIELDS = {
+    'supplement': ('allocated_supplement_amount', 'supplement_amount'),
+    'change': ('allocated_change_amount', 'change_amount'),
+    'settlement': ('allocated_settlement_amount', 'settlement_amount'),
+    'application': ('allocated_output_amount', 'application_amount'),
+    'confirmed_output': ('allocated_confirmed_output_amount', 'output_amount_confirmed'),
+    'paid': ('allocated_paid_amount', 'paid_amount'),
+}
 
 class DatabaseManager:
     def __init__(self, db_path=DB_PATH):
@@ -153,13 +168,86 @@ class DatabaseManager:
 
         conn = self._connection
         self._migrate_dict_config_if_needed(conn)
+        self._ensure_virtual_cross_period_column(conn)
+        self._ensure_contract_settlement_required_column(conn)
+        self._ensure_contract_ocr_review_status_column(conn)
 
         with open(SCHEMA_PATH, 'r', encoding='utf-8') as schema_file:
             conn.executescript(schema_file.read())
 
+        self._migrate_existing_cross_contract_periods(conn)
         conn.execute('PRAGMA foreign_keys = ON')
         conn.commit()
         self._initialized = True
+
+    def _ensure_virtual_cross_period_column(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_period'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(project_period)').fetchall()}
+        if 'is_virtual_cross_period' not in columns:
+            conn.execute(
+                'ALTER TABLE project_period ADD COLUMN is_virtual_cross_period INTEGER DEFAULT 0'
+            )
+
+    def _ensure_contract_settlement_required_column(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_master'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
+        if 'settlement_required' not in columns:
+            conn.execute('ALTER TABLE contract_master ADD COLUMN settlement_required INTEGER')
+
+    def _ensure_contract_ocr_review_status_column(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_master'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
+        if 'ocr_review_status' not in columns:
+            conn.execute('ALTER TABLE contract_master ADD COLUMN ocr_review_status INTEGER')
+
+    def _ensure_virtual_cross_period_conn(self, conn, project_name):
+        row = conn.execute(
+            '''SELECT project_period_id FROM project_period
+               WHERE project_name = ? AND COALESCE(is_virtual_cross_period, 0) = 1
+               ORDER BY project_period_id LIMIT 1''',
+            (project_name,),
+        ).fetchone()
+        if row:
+            return row['project_period_id']
+        cursor = conn.execute(
+            '''INSERT INTO project_period (
+                   project_name, period_name, project_period_code,
+                   is_virtual_cross_period, project_period_status, remark
+               ) VALUES (?, ?, ?, ?, ?, ?)''',
+            (project_name, '跨期', f'{project_name}-CROSS', 1, 1, '系统自动生成的跨期虚拟分期'),
+        )
+        return cursor.lastrowid
+
+    def _migrate_existing_cross_contract_periods(self, conn):
+        rows = conn.execute(
+            '''SELECT c.contract_id, c.project_period_id, p.project_name
+               FROM contract_master c
+               JOIN project_period p ON p.project_period_id = c.project_period_id
+               WHERE COALESCE(c.is_cross_period, 0) = 1
+                 AND COALESCE(p.is_virtual_cross_period, 0) = 0'''
+        ).fetchall()
+        for row in rows:
+            virtual_period_id = self._ensure_virtual_cross_period_conn(conn, row['project_name'])
+            conn.execute(
+                'UPDATE contract_master SET project_period_id = ? WHERE contract_id = ?',
+                (virtual_period_id, row['contract_id']),
+            )
+            conn.execute(
+                'UPDATE contract_cross_master SET project_period_id = ? WHERE contract_id = ?',
+                (virtual_period_id, row['contract_id']),
+            )
 
     def _migrate_dict_config_if_needed(self, conn):
         table_exists = conn.execute(
@@ -257,32 +345,44 @@ class DatabaseManager:
         return self.execute_query(
             'SELECT dict_value, dict_label FROM dict_config WHERE dict_group = ? ORDER BY sort_order', (group,))
 
-    def get_project_periods(self, include_inactive=True):
+    def get_project_periods(self, include_inactive=True, include_virtual=False, project_name=None):
         """Return project periods for selectors and ledger references."""
         sql = '''
             SELECT project_period_id, project_name, period_name, project_period_code,
-                   project_period_status, remark
+                   is_virtual_cross_period, project_period_status, remark
             FROM project_period
         '''
-        params = ()
+        params = []
+        where_parts = []
         if not include_inactive:
-            sql += ' WHERE project_period_status != ?'
-            params = (3,)
+            where_parts.append('project_period_status != ?')
+            params.append(3)
+        if not include_virtual:
+            where_parts.append('COALESCE(is_virtual_cross_period, 0) = 0')
+        if project_name:
+            where_parts.append('project_name = ?')
+            params.append(project_name)
+        if where_parts:
+            sql += ' WHERE ' + ' AND '.join(where_parts)
         sql += ' ORDER BY project_name, period_name, project_period_id'
-        return self.execute_query(sql, params)
+        return self.execute_query(sql, tuple(params))
 
     def get_project_period(self, project_period_id):
         rows = self.execute_query(
             '''SELECT project_period_id, project_name, period_name, project_period_code,
-                      project_period_status, remark
+                      is_virtual_cross_period, project_period_status, remark
                FROM project_period
                WHERE project_period_id = ?''',
             (project_period_id,))
         return rows[0] if rows else None
 
-    def get_project_period_options(self, include_inactive=True):
+    def get_project_period_options(self, include_inactive=True, include_virtual=False, project_name=None):
         options = []
-        for row in self.get_project_periods(include_inactive=include_inactive):
+        for row in self.get_project_periods(
+            include_inactive=include_inactive,
+            include_virtual=include_virtual,
+            project_name=project_name,
+        ):
             name_parts = [row['project_name']]
             if row['period_name']:
                 name_parts.append(row['period_name'])
@@ -295,6 +395,37 @@ class DatabaseManager:
                 'row': row,
             })
         return options
+
+    def get_project_names(self):
+        rows = self.execute_query(
+            '''SELECT DISTINCT project_name FROM project_period
+               WHERE COALESCE(is_virtual_cross_period, 0) = 0
+               ORDER BY project_name'''
+        )
+        return [row['project_name'] for row in rows if row['project_name']]
+
+    def ensure_virtual_cross_period(self, project_name):
+        name = str(project_name or '').strip()
+        if not name:
+            raise ValueError('项目名称不能为空')
+        conn = self.connect()
+        period_id = self._ensure_virtual_cross_period_conn(conn, name)
+        conn.commit()
+        return period_id
+
+    def find_contracts_by_name(self, contract_name, exclude_contract_id=None):
+        name = str(contract_name or '').strip()
+        if not name:
+            return []
+        sql = '''SELECT contract_id, contract_no, contract_name, sign_date
+                 FROM contract_master
+                 WHERE contract_name = ?'''
+        params = [name]
+        if exclude_contract_id is not None:
+            sql += ' AND contract_id != ?'
+            params.append(exclude_contract_id)
+        sql += ' ORDER BY contract_id DESC'
+        return self.execute_query(sql, tuple(params))
 
     def project_period_code_exists(self, code, exclude_id=None):
         if not code:
@@ -322,12 +453,11 @@ class DatabaseManager:
         """Refresh conservative contract master rollups from stable downstream ledgers.
 
         Rules:
-        - Dynamic amount = original amount + effective supplements that affect amount
-          + approved changes.
+        - Dynamic amount = original amount + supplements that affect amount + changes.
         - Settlement amount = sum of settlement rows. If the business later defines a
           "latest settlement wins" rule, this is the single place to adjust it.
         - Confirmed output = sum of current confirmed output amounts.
-        - Paid amount = sum of current application amounts with payment_status = 2.
+        - Paid amount = sum of all recorded current application amounts.
         Missing downstream tables or columns are treated as zero.
         """
         if contract_id is None:
@@ -376,7 +506,104 @@ class DatabaseManager:
                 paid_amount,
                 dynamic_amount,
             )
+            self.refresh_cross_allocation_rollups(
+                cid,
+                {
+                    'supplement_amount': supplement_amount,
+                    'change_amount': change_amount,
+                    'settlement_amount': settlement_amount,
+                    'application_amount': self._sum_contract_application_amounts(cid),
+                    'output_amount_confirmed': output_amount,
+                    'paid_amount': paid_amount,
+                },
+            )
             refreshed += 1
+        return refreshed
+
+    def ensure_cross_allocation_modes(self, cross_master_id):
+        for field_key in CROSS_ALLOCATION_FIELDS:
+            self.execute_write(
+                '''INSERT OR IGNORE INTO contract_cross_allocation_mode
+                   (cross_master_id, field_key, allocation_mode)
+                   VALUES (?, ?, 'ratio')''',
+                (cross_master_id, field_key),
+            )
+
+    def get_cross_allocation_modes(self, cross_master_id):
+        self.ensure_cross_allocation_modes(cross_master_id)
+        rows = self.execute_query(
+            '''SELECT field_key, allocation_mode
+               FROM contract_cross_allocation_mode
+               WHERE cross_master_id = ?''',
+            (cross_master_id,),
+        )
+        return {row['field_key']: row['allocation_mode'] for row in rows}
+
+    def set_cross_allocation_mode(self, cross_master_id, field_key, allocation_mode):
+        if field_key not in CROSS_ALLOCATION_FIELDS:
+            raise ValueError('未知跨期分摊字段')
+        if allocation_mode not in ('ratio', 'manual'):
+            raise ValueError('分摊模式必须为 ratio 或 manual')
+        self.execute_write(
+            '''INSERT INTO contract_cross_allocation_mode
+               (cross_master_id, field_key, allocation_mode, updated_at)
+               VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(cross_master_id, field_key) DO UPDATE SET
+                   allocation_mode = excluded.allocation_mode,
+                   updated_at = CURRENT_TIMESTAMP''',
+            (cross_master_id, field_key, allocation_mode),
+        )
+
+    def refresh_cross_allocation_rollups(self, contract_id, source_amounts=None):
+        if not self.table_exists('contract_cross_master'):
+            return 0
+        masters = self.execute_query(
+            'SELECT cross_master_id FROM contract_cross_master WHERE contract_id = ?',
+            (contract_id,),
+        )
+        if not masters:
+            return 0
+        if source_amounts is None:
+            detail = self.get_contract_detail(contract_id)
+            if not detail:
+                return 0
+            source_amounts = detail
+        refreshed = 0
+        for master in masters:
+            cross_master_id = master['cross_master_id']
+            modes = self.get_cross_allocation_modes(cross_master_id)
+            allocations = self.execute_query(
+                'SELECT * FROM contract_cross_allocation WHERE cross_master_id = ?',
+                (cross_master_id,),
+            )
+            for allocation in allocations:
+                ratio = float(allocation['allocation_ratio'] or 0) / 100
+                updates = []
+                params = []
+                for field_key, (allocation_column, source_column) in CROSS_ALLOCATION_FIELDS.items():
+                    if modes.get(field_key, 'ratio') == 'ratio':
+                        updates.append(f'{allocation_column} = ?')
+                        params.append(float(source_amounts.get(source_column) or 0) * ratio)
+                dynamic_amount = (
+                    float(allocation['allocated_origin_amount'] or 0)
+                    + (float(source_amounts.get('supplement_amount') or 0) * ratio
+                       if modes.get('supplement', 'ratio') == 'ratio'
+                       else float(allocation['allocated_supplement_amount'] or 0))
+                    + (float(source_amounts.get('change_amount') or 0) * ratio
+                       if modes.get('change', 'ratio') == 'ratio'
+                       else float(allocation['allocated_change_amount'] or 0))
+                )
+                updates.append('allocated_dynamic_amount = ?')
+                params.append(dynamic_amount)
+                updates.append('updated_at = CURRENT_TIMESTAMP')
+                params.append(allocation['allocation_id'])
+                self.execute_write(
+                    f'''UPDATE contract_cross_allocation
+                        SET {', '.join(updates)}
+                        WHERE allocation_id = ?''',
+                    tuple(params),
+                )
+                refreshed += 1
         return refreshed
 
     def get_contract_detail(self, contract_id):
@@ -397,10 +624,14 @@ class DatabaseManager:
                     WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END
                     AS performance_status_label,
                 CASE c.settlement_status WHEN 0 THEN '未结算' WHEN 1 THEN '结算中'
-                    WHEN 2 THEN '已结算' ELSE '' END AS settlement_status_label,
+                    WHEN 2 THEN '已结算' WHEN 3 THEN '无需结算' ELSE '' END AS settlement_status_label,
+                CASE c.settlement_required WHEN 1 THEN '是' WHEN 0 THEN '否' ELSE '' END
+                    AS settlement_required_label,
                 CASE c.recognition_status WHEN 0 THEN '待识别' WHEN 1 THEN '识别中'
                     WHEN 2 THEN '识别成功' WHEN 3 THEN '识别失败' ELSE '' END
                     AS recognition_status_label,
+                CASE c.ocr_review_status WHEN 0 THEN '待人工复核' WHEN 1 THEN '已复核完成' ELSE '' END
+                    AS ocr_review_status_label,
                 CASE c.data_source WHEN 1 THEN '人工录入' WHEN 2 THEN '自动识别' ELSE '' END
                     AS data_source_label
             FROM contract_master c
@@ -408,13 +639,12 @@ class DatabaseManager:
             LEFT JOIN (
                 SELECT contract_id, SUM(supplement_amount) AS supplement_amount
                 FROM contract_supplement
-                WHERE COALESCE(status, 1) = 1 AND COALESCE(affects_origin_amount, 1) = 1
+                WHERE COALESCE(affects_origin_amount, 1) = 1
                 GROUP BY contract_id
             ) s ON s.contract_id = c.contract_id
             LEFT JOIN (
                 SELECT contract_id, SUM(change_amount) AS change_amount
                 FROM contract_change
-                WHERE approval_status = 2
                 GROUP BY contract_id
             ) ch ON ch.contract_id = c.contract_id
             LEFT JOIN (
@@ -427,6 +657,126 @@ class DatabaseManager:
             (contract_id,),
         )
         return rows[0] if rows else None
+
+    def get_contract_statistics_rows(
+        self,
+        statistics_scope='project_period',
+        project_period_id=None,
+        project_name=None,
+        period_name=None,
+        performance_status=None,
+        settlement_status=None,
+    ):
+        """Return normalized contract rows for contract- or project-period statistics."""
+        self.refresh_contract_rollups()
+        if statistics_scope not in ('contract', 'project_period'):
+            raise ValueError('统计口径必须为 contract 或 project_period')
+
+        filters = []
+        params = []
+        if performance_status is not None:
+            filters.append('c.performance_status = ?')
+            params.append(int(performance_status))
+        if settlement_status is not None:
+            filters.append('c.settlement_status = ?')
+            params.append(int(settlement_status))
+        contract_where = (' AND ' + ' AND '.join(filters)) if filters else ''
+
+        project_filters = []
+        project_params = []
+        if project_name:
+            project_filters.append('p.project_name = ?')
+            project_params.append(project_name)
+        if period_name:
+            project_filters.append('COALESCE(p.period_name, \'\') = ?')
+            project_params.append(period_name)
+        project_where = (' AND ' + ' AND '.join(project_filters)) if project_filters else ''
+        period_filter = ''
+        period_id_params = []
+        if project_period_id not in (None, '', 'all'):
+            period_filter = ' AND p.project_period_id = ?'
+            period_id_params.append(int(project_period_id))
+
+        if statistics_scope == 'contract':
+            rows = self.execute_query(
+                f'''SELECT c.contract_id, c.contract_no, c.contract_name, c.project_period_id,
+                           p.project_name, p.period_name,
+                           c.contract_amount_origin, c.contract_amount_dynamic,
+                           c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
+                           c.performance_status, c.settlement_status,
+                           c.contract_party_a, c.contract_party_b, c.sign_date,
+                           c.start_date, c.end_date, c.created_at, c.updated_at,
+                           COALESCE(c.is_cross_period, 0) AS is_cross_period
+                    FROM contract_master c
+                    JOIN project_period p ON p.project_period_id = c.project_period_id
+                    WHERE 1 = 1 {contract_where}{project_where}
+                    ORDER BY c.updated_at DESC, c.contract_id DESC''',
+                tuple(params + project_params),
+            )
+            normalized = []
+            for row in rows:
+                detail = self.get_contract_detail(row['contract_id']) or {}
+                normalized.append({
+                    **row,
+                    'supplement_amount': detail.get('supplement_amount', 0),
+                    'change_amount': detail.get('change_amount', 0),
+                    'application_amount': detail.get('application_amount', 0),
+                })
+            return normalized
+
+        period_params = list(params + project_params + period_id_params)
+
+        non_cross = self.execute_query(
+            f'''SELECT c.contract_id, c.contract_no, c.contract_name, c.project_period_id,
+                       p.project_name, p.period_name,
+                       c.contract_amount_origin, c.contract_amount_dynamic,
+                       c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
+                       c.performance_status, c.settlement_status,
+                       c.contract_party_a, c.contract_party_b, c.sign_date,
+                       c.start_date, c.end_date, c.created_at, c.updated_at,
+                       0 AS is_cross_period
+                FROM contract_master c
+                JOIN project_period p ON p.project_period_id = c.project_period_id
+                WHERE COALESCE(c.is_cross_period, 0) = 0
+                  AND COALESCE(p.is_virtual_cross_period, 0) = 0
+                  {contract_where}{project_where}{period_filter}''',
+            tuple(period_params),
+        )
+        normalized = []
+        for row in non_cross:
+            detail = self.get_contract_detail(row['contract_id']) or {}
+            normalized.append({
+                **row,
+                'supplement_amount': detail.get('supplement_amount', 0),
+                'change_amount': detail.get('change_amount', 0),
+                'application_amount': detail.get('application_amount', 0),
+            })
+
+        cross_rows = self.execute_query(
+            f'''SELECT c.contract_id, c.contract_no, c.contract_name,
+                       a.project_period_id, p.project_name, p.period_name,
+                       a.allocated_origin_amount AS contract_amount_origin,
+                       a.allocated_dynamic_amount AS contract_amount_dynamic,
+                       a.allocated_settlement_amount AS settlement_amount,
+                       a.allocated_confirmed_output_amount AS output_amount_confirmed,
+                       a.allocated_paid_amount AS paid_amount,
+                       a.allocated_supplement_amount AS supplement_amount,
+                       a.allocated_change_amount AS change_amount,
+                       a.allocated_output_amount AS application_amount,
+                       c.performance_status, c.settlement_status,
+                       c.contract_party_a, c.contract_party_b, c.sign_date,
+                       c.start_date, c.end_date, c.created_at, c.updated_at,
+                       1 AS is_cross_period
+                FROM contract_cross_allocation a
+                JOIN contract_cross_master m ON m.cross_master_id = a.cross_master_id
+                JOIN contract_master c ON c.contract_id = m.contract_id
+                JOIN project_period p ON p.project_period_id = a.project_period_id
+                WHERE COALESCE(c.is_cross_period, 0) = 1
+                  AND COALESCE(p.is_virtual_cross_period, 0) = 0
+                  {contract_where}{project_where}{period_filter}''',
+            tuple(period_params),
+        )
+        return normalized + cross_rows
 
     def _sum_optional(self, table_name, amount_column, contract_id, where='1 = 1', params=()):
         if not self.table_exists(table_name):
@@ -449,8 +799,6 @@ class DatabaseManager:
             return 0.0
         columns = self.table_columns('contract_supplement')
         where_parts = []
-        if 'status' in columns:
-            where_parts.append('COALESCE(status, 1) = 1')
         if 'affects_origin_amount' in columns:
             where_parts.append('COALESCE(affects_origin_amount, 1) = 1')
         where = ' AND '.join(where_parts) if where_parts else '1 = 1'
@@ -459,9 +807,7 @@ class DatabaseManager:
     def _sum_contract_changes(self, contract_id):
         if not self.table_exists('contract_change'):
             return 0.0
-        columns = self.table_columns('contract_change')
-        where = 'approval_status = 2' if 'approval_status' in columns else '1 = 1'
-        return self._sum_optional('contract_change', 'change_amount', contract_id, where)
+        return self._sum_optional('contract_change', 'change_amount', contract_id)
 
     def _sum_contract_settlements(self, contract_id):
         return self._sum_optional('contract_settlement', 'settlement_amount', contract_id)
@@ -473,16 +819,20 @@ class DatabaseManager:
             contract_id,
         )
 
-    def _sum_contract_paid_amounts(self, contract_id):
-        if not self.table_exists('contract_payment'):
-            return 0.0
-        columns = self.table_columns('contract_payment')
-        where = 'payment_status = 2' if 'payment_status' in columns else '1 = 1'
+    def _sum_contract_application_amounts(self, contract_id):
         return self._sum_optional(
             'contract_payment',
             'current_application_amount',
             contract_id,
-            where,
+        )
+
+    def _sum_contract_paid_amounts(self, contract_id):
+        if not self.table_exists('contract_payment'):
+            return 0.0
+        return self._sum_optional(
+            'contract_payment',
+            'current_application_amount',
+            contract_id,
         )
 
     def _sync_downstream_contract_rollups(
@@ -670,6 +1020,46 @@ class DatabaseManager:
         if settlement_status not in (None, '', 'all'):
             where_parts.append('c.settlement_status = ?')
             params.append(int(settlement_status))
+
+        statistics_scope = filters.get('statistics_scope')
+        if statistics_scope in ('contract', 'project_period'):
+            statistic_rows = self.get_contract_statistics_rows(
+                statistics_scope=statistics_scope,
+                project_period_id=project_period_id if statistics_scope == 'project_period' else None,
+                performance_status=performance_status if performance_status not in (None, '', 'all') else None,
+                settlement_status=settlement_status if settlement_status not in (None, '', 'all') else None,
+            )
+            filtered_rows = []
+            for row in statistic_rows:
+                if contract_keyword and contract_keyword.lower() not in (
+                    f'{row.get("contract_no", "")} {row.get("contract_name", "")}'.lower()
+                ):
+                    continue
+                if project_keyword and project_keyword.lower() not in (
+                    f'{row.get("project_name", "")} {row.get("period_name", "")}'.lower()
+                ):
+                    continue
+                if project_name and row.get('project_name') != project_name:
+                    continue
+                if is_cross_period not in (None, '', 'all') and int(row.get('is_cross_period') or 0) != int(is_cross_period):
+                    continue
+                if sign_date_from and str(row.get('sign_date') or '') < sign_date_from:
+                    continue
+                if sign_date_to and str(row.get('sign_date') or '') > sign_date_to:
+                    continue
+                row = {
+                    **row,
+                    'is_cross_period_label': '是' if row.get('is_cross_period') else '否',
+                    'performance_status_label': {0: '履行中', 1: '履约结束', 2: '违约结束', 3: '已终止'}.get(row.get('performance_status'), ''),
+                    'settlement_status_label': {0: '未结算', 1: '结算中', 2: '已结算', 3: '无需结算'}.get(row.get('settlement_status'), ''),
+                    'settlement_required_label': {1: '是', 0: '否'}.get(row.get('settlement_required'), ''),
+                }
+                filtered_rows.append({key: row.get(key, '') for key in selected_fields})
+            fields = [
+                {'key': field_map[key]['key'], 'label': field_map[key]['label'], 'default': field_map[key]['default']}
+                for key in selected_fields
+            ]
+            return {'fields': fields, 'rows': filtered_rows}
 
         where_sql = f'WHERE {" AND ".join(where_parts)}' if where_parts else ''
         rows = self.execute_query(

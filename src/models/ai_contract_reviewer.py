@@ -1,0 +1,208 @@
+"""Optional Alibaba Cloud Bailian review for uncertain contract recognition."""
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+SETTINGS_PATH = os.path.join(PROJECT_ROOT, 'data', 'ai_contract_review_settings.json')
+DEFAULT_SETTINGS = {
+    'enabled': False,
+    'provider': 'bailian',
+    'api_key': '',
+    'api_keys': {},
+    'model': 'qwen-plus',
+    'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+}
+PROVIDER_PRESETS = {
+    'bailian': {
+        'label': '阿里云百炼',
+        'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        'models': ('qwen-plus', 'qwen-flash'),
+        'default_model': 'qwen-plus',
+    },
+    'agnes': {
+        'label': 'Agnes AI',
+        'base_url': 'https://apihub.agnes-ai.com/v1',
+        'models': ('agnes-2.0-flash',),
+        'default_model': 'agnes-2.0-flash',
+    },
+    'custom': {
+        'label': 'OpenAI 兼容自定义',
+        'base_url': '',
+        'models': (),
+        'default_model': '',
+    },
+}
+REVIEW_FIELDS = (
+    'contract_name', 'contract_no', 'contract_party_a', 'contract_party_b',
+    'sign_date', 'start_date', 'end_date', 'contract_amount_origin',
+)
+
+
+def load_ai_review_settings():
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        with open(SETTINGS_PATH, 'r', encoding='utf-8') as file:
+            saved = json.load(file)
+    except (OSError, json.JSONDecodeError):
+        saved = {}
+    if isinstance(saved, dict):
+        settings.update({key: saved[key] for key in DEFAULT_SETTINGS if key in saved})
+    if not isinstance(settings['api_keys'], dict):
+        settings['api_keys'] = {}
+    # Migrate the previous single-key configuration to its selected provider.
+    if settings['api_key'] and not settings['api_keys'].get(settings['provider']):
+        settings['api_keys'][settings['provider']] = settings['api_key']
+    if settings['provider'] == 'bailian':
+        settings['api_key'] = os.getenv('DASHSCOPE_API_KEY') or settings['api_keys'].get('bailian', '')
+    elif settings['provider'] == 'agnes':
+        settings['api_key'] = os.getenv('AGNES_API_KEY') or settings['api_keys'].get('agnes', '')
+    else:
+        settings['api_key'] = settings['api_keys'].get(settings['provider'], '')
+    return settings
+
+
+def save_ai_review_settings(settings):
+    saved = dict(DEFAULT_SETTINGS)
+    saved.update({key: settings.get(key, saved[key]) for key in saved})
+    saved['enabled'] = bool(saved['enabled'])
+    saved['provider'] = str(saved['provider']).strip() or DEFAULT_SETTINGS['provider']
+    if saved['provider'] not in PROVIDER_PRESETS:
+        saved['provider'] = DEFAULT_SETTINGS['provider']
+    saved['api_keys'] = {
+        str(provider): str(api_key).strip()
+        for provider, api_key in dict(saved.get('api_keys') or {}).items()
+        if str(provider).strip()
+    }
+    saved['api_keys'][saved['provider']] = str(saved['api_key']).strip()
+    saved['api_key'] = saved['api_keys'][saved['provider']]
+    saved['model'] = str(saved['model']).strip() or DEFAULT_SETTINGS['model']
+    saved['base_url'] = str(saved['base_url']).rstrip('/') or DEFAULT_SETTINGS['base_url']
+    os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+    with open(SETTINGS_PATH, 'w', encoding='utf-8') as file:
+        json.dump(saved, file, ensure_ascii=False, indent=2)
+    return saved
+
+
+def should_ai_review(recognized):
+    confidence = float(recognized.get('_confidence') or 0)
+    required_fields = ('contract_name', 'contract_party_a', 'contract_party_b', 'sign_date')
+    if confidence < 0.75 or any(not recognized.get(field) for field in required_fields):
+        return True
+    values = ' '.join(str(recognized.get(field) or '') for field in REVIEW_FIELDS)
+    return bool(re.search(r'[」讠阝�]|.{121,}', values))
+
+
+def review_contract_recognition(
+    text, recognized, file_path='', progress_callback=None,
+    force_review=False, review_fields=None,
+):
+    """Return local fields amended by AI only when optional review is configured."""
+    settings = load_ai_review_settings()
+    settings.setdefault('provider', DEFAULT_SETTINGS['provider'])
+    if not settings['enabled']:
+        return recognized
+    if not settings['api_key']:
+        reviewed = dict(recognized)
+        reviewed['_ai_review_status'] = 'AI复核已启用，但未配置 API Key'
+        return reviewed
+    if not force_review and not should_ai_review(recognized):
+        return recognized
+
+    if progress_callback:
+        progress_callback('当前 AI 正在复核')
+    prompt = build_review_prompt(text, recognized, file_path, review_fields=review_fields)
+    try:
+        response = call_chat_completion(prompt, settings)
+        corrections = parse_review_response(response)
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        reviewed = dict(recognized)
+        reviewed['_ai_review_status'] = f'AI复核失败，已保留本地识别：{exc}'
+        return reviewed
+
+    reviewed = dict(recognized)
+    allowed_fields = set(review_fields or REVIEW_FIELDS)
+    for field, value in corrections.items():
+        if field in allowed_fields and is_usable_review_value(value):
+            reviewed[field] = value
+    reviewed['_ai_reviewed'] = True
+    reviewed['_ai_review_status'] = f"已由 {PROVIDER_PRESETS[settings['provider']]['label']} 复核"
+    reviewed['_confidence'] = max(float(reviewed.get('_confidence') or 0), 0.8)
+    return reviewed
+
+
+def build_review_prompt(text, recognized, file_path, review_fields=None):
+    source_text = (text or '')[:18000]
+    fields = tuple(review_fields or REVIEW_FIELDS)
+    candidates = {field: recognized.get(field, '') for field in fields}
+    requested_fields = ', '.join(fields)
+    return (
+        '你是合同字段复核助手。请根据 OCR 文本修正候选字段，只输出 JSON 对象。\n'
+        f'本次仅需要复核字段：{requested_fields}。\n'
+        '规则：无法确认的字段保留候选值；合同金额必须是原始合同总价，不能取税金、付款比例、违约金或暂估价；'
+        '单位名称只保留组织全称；日期格式 YYYY-MM-DD；不要编造。\n'
+        f'文件名：{os.path.basename(file_path or "")}\n'
+        f'本地候选：{json.dumps(candidates, ensure_ascii=False)}\n'
+        f'OCR 文本：\n{source_text}'
+    )
+
+
+def call_chat_completion(prompt, settings):
+    body = request_chat_completion(prompt, settings)
+    try:
+        return body['choices'][0]['message']['content']
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError('AI 接口未返回可用复核结果') from exc
+
+
+def test_ai_review_connection(settings):
+    """Make a minimal request to verify the configured compatible API."""
+    body = request_chat_completion('请仅回复：连接成功', settings)
+    return str(body.get('model') or settings['model'])
+
+
+def request_chat_completion(prompt, settings):
+    payload = json.dumps({
+        'model': settings['model'],
+        'temperature': 0,
+        'messages': [
+            {'role': 'system', 'content': '严格返回 JSON，不要使用 Markdown。'},
+            {'role': 'user', 'content': prompt},
+        ],
+    }).encode('utf-8')
+    request = urllib.request.Request(
+        f"{settings['base_url']}/chat/completions",
+        data=payload,
+        headers={
+            'Authorization': f"Bearer {settings['api_key']}",
+            'Content-Type': 'application/json',
+        },
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            return json.loads(response.read().decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        details = exc.read().decode('utf-8', errors='replace')[:300]
+        raise ValueError(f'AI 接口返回 {exc.code}: {details}') from exc
+
+
+def parse_review_response(content):
+    text = str(content or '').strip()
+    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text, flags=re.IGNORECASE)
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError('AI复核结果不是有效 JSON') from exc
+    if not isinstance(result, dict):
+        raise ValueError('AI复核结果格式无效')
+    return result
+
+
+def is_usable_review_value(value):
+    value = str(value or '').strip()
+    return bool(value) and len(value) <= 1000
