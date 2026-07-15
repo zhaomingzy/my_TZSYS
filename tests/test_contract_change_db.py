@@ -10,16 +10,25 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from src.models.db_manager import DatabaseManager
+from src.views.contract_selector import filter_contract_options
 from src.views.contract_change_view import (
-    APPROVAL_STATUS,
+    CHANGE_TYPE_FIELD_LABELS,
+    CHANGE_TYPES,
+    EFFECTIVE_STATUS,
+    NEUTRAL_CHANGE_FIELD_LABELS,
     calculate_contract_change_total,
     delete_contract_change,
     get_contract_change_detail,
     get_contract_change_rows,
+    get_contract_options,
     normalize_change_values,
     parse_change_amount,
     save_contract_change,
     sort_change_rows,
+    sync_change_primary_attachment,
+    validate_required_change_amount,
+    validate_required_change_date,
+    validate_required_text,
 )
 
 
@@ -62,10 +71,11 @@ class ContractChangeDbTest(unittest.TestCase):
             'contract_id': self.contract_id,
             'change_no': 'BG-001',
             'change_name': 'Design Change',
+            'change_type': CHANGE_TYPES['设计变更'],
             'change_content': 'Scope adjusted',
             'change_amount': 88.5,
             'sign_date': '2026-07-09',
-            'approval_status': APPROVAL_STATUS['待审批'],
+            'approval_status': EFFECTIVE_STATUS['暂估待生效'],
             'file_id': None,
             'remark': 'initial',
         }
@@ -79,6 +89,14 @@ class ContractChangeDbTest(unittest.TestCase):
         )
         return rows[0] if rows else None
 
+    def test_contract_options_support_shared_live_search_fields(self):
+        options = get_contract_options(self.db)
+        for keyword in ('HT-CHANGE-001', 'Change Contract', 'Project Alpha', 'ALPHA-P1'):
+            self.assertEqual(
+                [option['id'] for option in filter_contract_options(options, keyword)],
+                [self.contract_id],
+            )
+
     def test_contract_change_insert_update_delete(self):
         change_id = save_contract_change(self.db, self.change_values())
 
@@ -87,13 +105,15 @@ class ContractChangeDbTest(unittest.TestCase):
         self.assertEqual(inserted['contract_id'], self.contract_id)
         self.assertEqual(inserted['project_period_id'], self.period_id)
         self.assertEqual(float(inserted['change_amount']), 88.5)
+        self.assertEqual(inserted['change_type'], CHANGE_TYPES['设计变更'])
 
         save_contract_change(
             self.db,
             self.change_values(
                 change_name='Design Change Updated',
+                change_type=CHANGE_TYPES['工程签证'],
                 change_amount=-12.25,
-                approval_status=APPROVAL_STATUS['已通过'],
+                approval_status=EFFECTIVE_STATUS['已生效'],
                 remark='updated',
             ),
             change_id,
@@ -101,8 +121,9 @@ class ContractChangeDbTest(unittest.TestCase):
 
         updated = self.get_change(change_id)
         self.assertEqual(updated['change_name'], 'Design Change Updated')
+        self.assertEqual(updated['change_type'], CHANGE_TYPES['工程签证'])
         self.assertEqual(float(updated['change_amount']), -12.25)
-        self.assertEqual(updated['approval_status'], APPROVAL_STATUS['已通过'])
+        self.assertEqual(updated['approval_status'], EFFECTIVE_STATUS['已生效'])
         self.assertEqual(updated['remark'], 'updated')
 
         rows = get_contract_change_rows(self.db)
@@ -145,8 +166,93 @@ class ContractChangeDbTest(unittest.TestCase):
         self.assertEqual(detail['period_name'], 'Phase 1')
         self.assertEqual(detail['project_period_code'], 'ALPHA-P1')
         self.assertEqual(detail['change_content'], 'Detailed content')
+        self.assertEqual(detail['change_type'], CHANGE_TYPES['设计变更'])
         self.assertEqual(detail['remark'], 'Detail remark')
         self.assertEqual(detail['file_id'], '123')
+
+    def test_change_type_is_required_and_effective_status_is_saved(self):
+        values = self.change_values()
+        values.pop('change_type')
+        values['approval_status'] = EFFECTIVE_STATUS['已生效']
+
+        with self.assertRaises(ValueError):
+            save_contract_change(self.db, values)
+
+        change_id = save_contract_change(self.db, self.change_values(approval_status=EFFECTIVE_STATUS['已生效']))
+        row = self.get_change(change_id)
+
+        self.assertEqual(row['change_type'], CHANGE_TYPES['设计变更'])
+        self.assertEqual(row['approval_status'], EFFECTIVE_STATUS['已生效'])
+
+        with self.assertRaises(ValueError):
+            normalize_change_values(self.db, self.change_values(approval_status=1))
+
+    def test_change_type_field_labels_match_selected_type(self):
+        self.assertEqual(CHANGE_TYPE_FIELD_LABELS['设计变更'], {
+            'change_no': '变更编号',
+            'change_name': '变更名称',
+            'sign_date': '变更日期',
+            'change_content': '变更内容',
+        })
+        self.assertEqual(CHANGE_TYPE_FIELD_LABELS['工程签证'], {
+            'change_no': '签证编号',
+            'change_name': '签证名称',
+            'sign_date': '签证日期',
+            'change_content': '签证内容',
+        })
+        self.assertEqual(NEUTRAL_CHANGE_FIELD_LABELS['change_no'], '编号')
+
+    def test_legacy_change_table_is_migrated_with_design_change_default(self):
+        legacy_path = os.path.join(self.temp_dir.name, 'legacy_change.db')
+        connection = sqlite3.connect(legacy_path)
+        connection.execute(
+            '''CREATE TABLE contract_change (
+                change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                contract_id INTEGER NOT NULL,
+                project_period_id INTEGER NOT NULL,
+                change_no TEXT,
+                approval_status INTEGER
+            )'''
+        )
+        connection.execute(
+            'INSERT INTO contract_change (contract_id, project_period_id, change_no, approval_status) VALUES (?, ?, ?, ?)',
+            (1, 1, 'BG-LEGACY', 3),
+        )
+        connection.commit()
+        connection.close()
+
+        legacy_db = DatabaseManager(legacy_path)
+        legacy_db.connect()
+        row = legacy_db.execute_query(
+            'SELECT change_type, approval_status FROM contract_change WHERE change_no = ?',
+            ('BG-LEGACY',),
+        )[0]
+        legacy_db.close()
+
+        self.assertEqual(row['change_type'], CHANGE_TYPES['设计变更'])
+        self.assertEqual(row['approval_status'], EFFECTIVE_STATUS['暂估待生效'])
+
+    def test_primary_attachment_sync_uses_newest_remaining_attachment(self):
+        change_id = save_contract_change(self.db, self.change_values())
+        first_id = self.db.execute_write(
+            '''INSERT INTO attachment
+               (file_path, file_name, file_type, file_size, related_table, related_id)
+               VALUES (?, ?, ?, ?, ?, ?)''',
+            ('C:/attachments/first.pdf', 'first.pdf', 'PDF', 10, 'contract_change', change_id),
+        )
+        second_id = self.db.execute_write(
+            '''INSERT INTO attachment
+               (file_path, file_name, file_type, file_size, related_table, related_id)
+               VALUES (?, ?, ?, ?, ?, ?)''',
+            ('C:/attachments/second.pdf', 'second.pdf', 'PDF', 20, 'contract_change', change_id),
+        )
+
+        sync_change_primary_attachment(self.db, change_id)
+        self.assertEqual(self.get_change(change_id)['file_id'], str(second_id))
+
+        self.db.execute_write('DELETE FROM attachment WHERE attachment_id = ?', (second_id,))
+        sync_change_primary_attachment(self.db, change_id)
+        self.assertEqual(self.get_change(change_id)['file_id'], str(first_id))
 
     def test_positive_and_negative_change_amounts_are_saved(self):
         plus_id = save_contract_change(
@@ -165,7 +271,7 @@ class ContractChangeDbTest(unittest.TestCase):
 
         self.db.execute_write(
             'UPDATE contract_change SET approval_status = ? WHERE change_id IN (?, ?)',
-            (APPROVAL_STATUS['已通过'], plus_id, minus_id),
+            (EFFECTIVE_STATUS['已生效'], plus_id, minus_id),
         )
         self.assertEqual(calculate_contract_change_total(self.db, self.contract_id), 75.5)
 
@@ -173,6 +279,27 @@ class ContractChangeDbTest(unittest.TestCase):
         self.assertEqual(parse_change_amount(''), 0)
         with self.assertRaises(ValueError):
             parse_change_amount('abc')
+
+    def test_required_change_fields_reject_blank_values_and_allow_zero_amount(self):
+        self.assertEqual(validate_required_text(' content ', '变更内容'), 'content')
+        self.assertEqual(validate_required_change_date('2026-07-14'), '2026-07-14')
+        self.assertEqual(validate_required_change_amount('0'), 0)
+        self.assertEqual(validate_required_change_amount('-10.5'), -10.5)
+
+        for key in ('change_no', 'change_name', 'change_content', 'sign_date', 'change_amount'):
+            with self.assertRaises(ValueError):
+                normalize_change_values(self.db, self.change_values(**{key: ''}))
+        with self.assertRaises(ValueError):
+            validate_required_change_date('2026-02-30')
+
+    def test_attachment_and_remark_remain_optional(self):
+        change_id = save_contract_change(
+            self.db,
+            self.change_values(file_id=None, remark=''),
+        )
+        row = self.get_change(change_id)
+        self.assertIsNone(row['file_id'])
+        self.assertEqual(row['remark'], '')
 
     def test_invalid_contract_id_is_guarded_and_foreign_key_constrained(self):
         with self.assertRaises(ValueError):

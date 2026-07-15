@@ -49,8 +49,29 @@ class DatePickerPopup:
         header = ttk.Frame(self.window, padding=(6, 6, 6, 2))
         header.pack(fill=tk.X)
         ttk.Button(header, text='<', width=3, command=lambda: self.change_month(-1)).pack(side=tk.LEFT)
-        self.month_label = ttk.Label(header, anchor=tk.CENTER)
-        self.month_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
+        self.year_var = tk.StringVar(value=str(self.year))
+        self.month_var = tk.StringVar(value=str(self.month))
+        current_year = date.today().year
+        self.year_combo = ttk.Combobox(
+            header,
+            textvariable=self.year_var,
+            values=tuple(str(year) for year in range(current_year - 30, current_year + 31)),
+            width=6,
+            state='readonly',
+        )
+        self.year_combo.pack(side=tk.LEFT, padx=(8, 2))
+        ttk.Label(header, text='年').pack(side=tk.LEFT)
+        self.month_combo = ttk.Combobox(
+            header,
+            textvariable=self.month_var,
+            values=tuple(str(month) for month in range(1, 13)),
+            width=3,
+            state='readonly',
+        )
+        self.month_combo.pack(side=tk.LEFT, padx=(6, 2))
+        ttk.Label(header, text='月').pack(side=tk.LEFT)
+        self.year_combo.bind('<<ComboboxSelected>>', self.select_year_or_month)
+        self.month_combo.bind('<<ComboboxSelected>>', self.select_year_or_month)
         ttk.Button(header, text='>', width=3, command=lambda: self.change_month(1)).pack(side=tk.RIGHT)
 
         weekday_frame = ttk.Frame(self.window, padding=(6, 2, 6, 0))
@@ -76,10 +97,24 @@ class DatePickerPopup:
         month_index = self.year * 12 + self.month - 1 + offset
         self.year, zero_based_month = divmod(month_index, 12)
         self.month = zero_based_month + 1
+        self.year_var.set(str(self.year))
+        self.month_var.set(str(self.month))
         self.render_month()
 
+    def select_year_or_month(self, _event=None):
+        try:
+            year = int(self.year_var.get())
+            month = int(self.month_var.get())
+            if 1900 <= year <= 2100 and 1 <= month <= 12:
+                self.year = year
+                self.month = month
+                self.render_month()
+        except ValueError:
+            return
+
     def render_month(self):
-        self.month_label.configure(text=f'{self.year} 年 {self.month} 月')
+        self.year_var.set(str(self.year))
+        self.month_var.set(str(self.month))
         for child in self.days_frame.winfo_children():
             child.destroy()
 

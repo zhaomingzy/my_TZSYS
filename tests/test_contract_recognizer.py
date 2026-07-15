@@ -9,6 +9,7 @@ from src.models.contract_recognizer import (
     compact_ocr_spaced_line,
     batch_recognize_contract_files,
     extract_text_from_file,
+    extract_text_from_scanned_pdf,
     find_node_modules,
     infer_contract_name_from_filename,
     infer_inline_contract_title,
@@ -69,10 +70,13 @@ class ContractRecognizerTest(unittest.TestCase):
     def test_recognize_file_reports_progress_stages(self):
         stages = []
         with patch('src.models.contract_recognizer.extract_text_from_file', return_value=CONTRACT_TEXT), \
-                patch('src.models.contract_recognizer.review_contract_recognition', side_effect=lambda text, result, file_path, progress_callback=None: result):
+                patch(
+                    'src.models.contract_recognizer.review_contract_recognition',
+                    side_effect=lambda text, result, file_path, progress_callback=None, **_kwargs: result,
+                ):
             recognize_contract_file('contract.docx', progress_callback=stages.append)
 
-        self.assertIn('正在读取合同文件', stages)
+        self.assertIn('正在读取文件', stages)
         self.assertIn('正在解析识别字段', stages)
         self.assertIn('正在生成识别结果', stages)
 
@@ -194,7 +198,7 @@ class ContractRecognizerTest(unittest.TestCase):
             text = extract_text_from_pdf('scan.pdf')
 
         self.assertEqual(text, 'OCR text')
-        ocr.assert_called_once_with('scan.pdf')
+        ocr.assert_called_once_with('scan.pdf', progress_callback=None, text_is_sufficient=None)
 
     def test_pdf_text_short_fragments_still_fall_back_to_ocr(self):
         with patch('src.models.contract_recognizer.extract_text_from_text_pdf', return_value='第1页 盖章'), \
@@ -202,7 +206,49 @@ class ContractRecognizerTest(unittest.TestCase):
             text = extract_text_from_pdf('scan.pdf')
 
         self.assertIn('OCR text', text)
-        ocr.assert_called_once_with('scan.pdf')
+        ocr.assert_called_once_with('scan.pdf', progress_callback=None, text_is_sufficient=None)
+
+    def test_scanned_pdf_stops_after_first_sufficient_page(self):
+        completed = type('Completed', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+
+        def render_page(_tool, _path, prefix, page_number=None, _last_page=None):
+            with open(f'{prefix}-1.png', 'wb') as image:
+                image.write(b'image')
+            return completed
+
+        with patch('src.models.contract_recognizer.find_executable', side_effect=lambda name: name), \
+                patch('src.models.contract_recognizer.get_pdf_page_count', return_value=3), \
+                patch('src.models.contract_recognizer.render_pdf_pages', side_effect=render_page), \
+                patch(
+                    'src.models.contract_recognizer.recognize_image_paths_with_windows_ocr',
+                    return_value='字段已齐全',
+                ) as ocr:
+            text = extract_text_from_scanned_pdf(
+                'scan.pdf', text_is_sufficient=lambda value: value == '字段已齐全',
+            )
+
+        self.assertEqual(text, '字段已齐全')
+        self.assertEqual(ocr.call_count, 1)
+
+    def test_scanned_pdf_uses_full_page_fallback_when_page_count_is_unknown(self):
+        completed = type('Completed', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+
+        def render_all(_tool, _path, prefix, _first_page=None, _last_page=None):
+            with open(f'{prefix}-1.png', 'wb') as image:
+                image.write(b'image')
+            return completed
+
+        with patch('src.models.contract_recognizer.find_executable', side_effect=lambda name: name), \
+                patch('src.models.contract_recognizer.get_pdf_page_count', return_value=0), \
+                patch('src.models.contract_recognizer.render_pdf_pages', side_effect=render_all), \
+                patch(
+                    'src.models.contract_recognizer.recognize_image_paths_with_windows_ocr',
+                    return_value='完整 OCR 文本',
+                ) as ocr:
+            text = extract_text_from_scanned_pdf('scan.pdf', text_is_sufficient=lambda _value: False)
+
+        self.assertEqual(text, '完整 OCR 文本')
+        ocr.assert_called_once()
 
     def test_compact_ocr_spaced_line_joins_character_split_chinese(self):
         line = '甲 乙 测 量 合 同 方 ： 北 京 尚 都 新 城 置 业 有 限 公 司'

@@ -10,11 +10,24 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from src.models.db_manager import DatabaseManager
+from src.views.contract_selector import (
+    SearchableContractSelector,
+    contract_result_values,
+    filter_contract_options,
+    find_contract_option,
+    selected_contract_name,
+)
 from src.views.contract_payment_view import (
     delete_contract_payment,
+    evaluate_contract_payment_limit,
+    get_contract_options,
     get_new_payment_defaults,
     get_payment,
     get_payment_detail,
+    get_payment_row_risk_status,
+    get_payment_risk_indicator,
+    get_payment_risk_tooltip,
+    get_contract_payment_limit_summary,
     get_payment_rows,
     payment_list_values,
     parse_non_negative_amount,
@@ -148,6 +161,182 @@ class ContractPaymentDbTest(unittest.TestCase):
         self.assertEqual(second['payment_batch_no'], '第二次')
         self.assertEqual(float(second['before_payment_confirmed_output_amount']), 95.60)
         self.assertEqual(float(second['before_payment_paid_amount']), 88.80)
+
+    def test_contract_search_matches_contract_and_project_fields(self):
+        options = get_contract_options(self.db)
+
+        self.assertEqual([item['id'] for item in filter_contract_options(options, 'HT-PAY-001')], [self.contract_id])
+        self.assertEqual([item['id'] for item in filter_contract_options(options, 'payment contract two')], [self.other_contract_id])
+        self.assertEqual([item['id'] for item in filter_contract_options(options, 'Project Alpha')], [self.contract_id])
+        self.assertEqual([item['id'] for item in filter_contract_options(options, 'BETA-P2')], [self.other_contract_id])
+        self.assertEqual(filter_contract_options(options, 'missing-contract'), [])
+        self.assertEqual(
+            contract_result_values(next(item for item in options if item['id'] == self.contract_id)),
+            ('HT-PAY-001', 'Payment Contract', 'Project Alpha / Phase 1 [ALPHA-P1]'),
+        )
+        self.assertEqual(
+            selected_contract_name(next(item for item in options if item['id'] == self.contract_id)),
+            'Payment Contract',
+        )
+
+    def test_contract_search_requires_confirmation_before_selecting(self):
+        class FakeTree:
+            class TkIndex:
+                def __str__(self):
+                    return 'headings'
+
+            def __init__(self):
+                self.focused_id = None
+                self.selected_id = None
+
+            def cget(self, key):
+                if key != 'show':
+                    raise AssertionError(f'unexpected tree option: {key}')
+                return (self.TkIndex(),)
+
+            def identify_row(self, _y):
+                return str(self.outer.contract_id)
+
+            def focus(self, item_id=None):
+                if item_id is None:
+                    return self.focused_id
+                self.focused_id = item_id
+
+            def selection_set(self, item_id):
+                self.selected_id = item_id
+
+            def selection(self):
+                return (self.selected_id,) if self.selected_id else ()
+
+        class FakeButton:
+            def __init__(self):
+                self.options = {}
+
+            def configure(self, **kwargs):
+                self.options.update(kwargs)
+
+        options = get_contract_options(self.db)
+        selector = SearchableContractSelector.__new__(SearchableContractSelector)
+        selector.options = options
+        selector.selected_id = None
+        selector.pending_id = None
+        selector.result_tree = FakeTree()
+        selector.result_tree.outer = self
+        selector.confirm_button = FakeButton()
+
+        selector._on_result_click(type('Event', (), {'y': 1})())
+        self.assertIsNone(selector.get_selected_id())
+        self.assertEqual(selector.get_pending_id(), self.contract_id)
+        self.assertEqual(selector.result_tree.focused_id, str(self.contract_id))
+        self.assertEqual(selector.result_tree.selected_id, str(self.contract_id))
+
+        confirmed = []
+        selector._set_option = lambda option, notify: confirmed.append((option['id'], notify))
+        self.assertTrue(selector.confirm_pending_contract())
+        self.assertEqual(confirmed, [(self.contract_id, True)])
+        self.assertEqual(find_contract_option(options, self.other_contract_id)['id'], self.other_contract_id)
+        self.assertIsNone(find_contract_option(options, 999999))
+
+        class FakeSearchVar:
+            def __init__(self, value):
+                self.value = value
+
+            def set(self, value):
+                self.value = value
+
+            def get(self):
+                return self.value
+
+        selector.selected_id = self.contract_id
+        selector.pending_id = self.other_contract_id
+        selector.search_var = FakeSearchVar('待清空')
+        selector._updating = False
+        restored = []
+        selector.refresh_results = lambda: restored.append(True)
+        selector.clear_selected_contract()
+        self.assertIsNone(selector.get_selected_id())
+        self.assertIsNone(selector.get_pending_id())
+        self.assertEqual(selector.search_var.get(), '')
+        self.assertEqual(restored, [True])
+        self.assertEqual(selector.confirm_button.options['text'], '确定选择')
+
+        selector.selected_id = self.contract_id
+        cancelled = []
+        selector.clear_selected_contract = lambda: cancelled.append(True)
+        self.assertTrue(selector.confirm_pending_contract())
+        self.assertEqual(cancelled, [True])
+
+        selector.selected_id = self.contract_id
+        selector.pending_id = self.other_contract_id
+        selector._updating = False
+        refreshed = []
+        selector.refresh_results = lambda: refreshed.append(True)
+        selector._on_search_changed()
+        self.assertIsNone(selector.get_selected_id())
+        self.assertIsNone(selector.get_pending_id())
+        self.assertEqual(refreshed, [True])
+        self.assertEqual(selector.confirm_button.options['text'], '确定选择')
+
+    def test_payment_limit_summary_and_statuses(self):
+        first_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(current_application_amount='100', current_confirmed_output_amount='120'),
+        )
+
+        edited_summary = get_contract_payment_limit_summary(
+            self.db, self.contract_id, 150, 160, payment_application_id=first_id,
+        )
+        self.assertEqual(edited_summary['cumulative_paid_amount'], 150)
+        self.assertEqual(edited_summary['cumulative_confirmed_output_amount'], 160)
+
+        near_assessment = evaluate_contract_payment_limit(
+            get_contract_payment_limit_summary(self.db, self.contract_id, 880, 100),
+        )
+        self.assertEqual([item['key'] for item in near_assessment['near_limit_items']], ['cumulative_paid_amount'])
+        self.assertEqual(near_assessment['over_limit_items'], [])
+
+        over_assessment = evaluate_contract_payment_limit(
+            get_contract_payment_limit_summary(self.db, self.contract_id, 1001, 1001),
+        )
+        self.assertEqual(
+            {item['key'] for item in over_assessment['over_limit_items']},
+            {'cumulative_paid_amount', 'cumulative_confirmed_output_amount'},
+        )
+
+        self.db.execute_write(
+            'UPDATE contract_master SET contract_amount_origin = 0 WHERE contract_id = ?',
+            (self.other_contract_id,),
+        )
+        zero_dynamic_assessment = evaluate_contract_payment_limit(
+            get_contract_payment_limit_summary(self.db, self.other_contract_id, 1, 0),
+        )
+        self.assertEqual([item['key'] for item in zero_dynamic_assessment['over_limit_items']], ['cumulative_paid_amount'])
+
+    def test_payment_rows_expose_near_and_over_limit_risk_status(self):
+        near_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(current_application_amount='980', current_confirmed_output_amount='100'),
+        )
+        over_id = save_contract_payment(
+            self.db,
+            self.base_payment_values(current_application_amount='30', current_confirmed_output_amount='920'),
+        )
+        rows_by_id = {row['payment_application_id']: row for row in get_payment_rows(self.db)}
+
+        self.assertEqual(get_payment_row_risk_status(rows_by_id[near_id]), 'near_limit')
+        self.assertEqual(get_payment_row_risk_status(rows_by_id[over_id]), 'over_limit')
+        self.assertEqual(get_payment_risk_indicator(rows_by_id[near_id]), '⚠')
+        self.assertEqual(get_payment_risk_indicator(rows_by_id[over_id]), '!!!')
+        self.assertIn('接近超额提醒', get_payment_risk_tooltip(rows_by_id[near_id]))
+        self.assertIn('累计实付款', get_payment_risk_tooltip(rows_by_id[near_id]))
+        self.assertIn('超额提醒', get_payment_risk_tooltip(rows_by_id[over_id]))
+        self.assertIn('累计确认产值', get_payment_risk_tooltip(rows_by_id[over_id]))
+        self.assertEqual(
+            [row['payment_application_id'] for row in sort_payment_rows(
+                [rows_by_id[near_id], rows_by_id[over_id]], 'risk_indicator', descending=True,
+            )],
+            [over_id, near_id],
+        )
 
     def test_only_last_payment_record_for_each_contract_can_be_deleted(self):
         first_id = save_contract_payment(self.db, self.base_payment_values())

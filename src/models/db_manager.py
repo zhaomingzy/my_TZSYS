@@ -36,30 +36,35 @@ CONTRACT_EXPORT_FIELDS = (
         'label': '原始金额',
         'expr': 'c.contract_amount_origin',
         'default': True,
+        'kind': 'number',
     },
     {
         'key': 'contract_amount_dynamic',
         'label': '动态金额',
         'expr': 'c.contract_amount_dynamic',
         'default': True,
+        'kind': 'number',
     },
     {
         'key': 'settlement_amount',
         'label': '结算金额',
         'expr': 'c.settlement_amount',
         'default': True,
+        'kind': 'number',
     },
     {
         'key': 'output_amount_confirmed',
         'label': '确认产值',
         'expr': 'c.output_amount_confirmed',
         'default': True,
+        'kind': 'number',
     },
     {
         'key': 'paid_amount',
         'label': '已付金额',
         'expr': 'c.paid_amount',
         'default': True,
+        'kind': 'number',
     },
     {
         'key': 'contract_party_a',
@@ -78,18 +83,21 @@ CONTRACT_EXPORT_FIELDS = (
         'label': '签约日期',
         'expr': "COALESCE(c.sign_date, '')",
         'default': False,
+        'kind': 'date',
     },
     {
         'key': 'start_date',
         'label': '开始日期',
         'expr': "COALESCE(c.start_date, '')",
         'default': False,
+        'kind': 'date',
     },
     {
         'key': 'end_date',
         'label': '结束日期',
         'expr': "COALESCE(c.end_date, '')",
         'default': False,
+        'kind': 'date',
     },
     {
         'key': 'is_cross_period_label',
@@ -170,7 +178,10 @@ class DatabaseManager:
         self._migrate_dict_config_if_needed(conn)
         self._ensure_virtual_cross_period_column(conn)
         self._ensure_contract_settlement_required_column(conn)
+        deleted_attachment_paths = self._ensure_contract_settlement_type_column(conn)
         self._ensure_contract_ocr_review_status_column(conn)
+        self._ensure_contract_change_type_column(conn)
+        self._normalize_contract_change_effective_status(conn)
 
         with open(SCHEMA_PATH, 'r', encoding='utf-8') as schema_file:
             conn.executescript(schema_file.read())
@@ -179,6 +190,7 @@ class DatabaseManager:
         conn.execute('PRAGMA foreign_keys = ON')
         conn.commit()
         self._initialized = True
+        self._remove_unshared_attachment_files(deleted_attachment_paths)
 
     def _ensure_virtual_cross_period_column(self, conn):
         table_exists = conn.execute(
@@ -202,6 +214,102 @@ class DatabaseManager:
         if 'settlement_required' not in columns:
             conn.execute('ALTER TABLE contract_master ADD COLUMN settlement_required INTEGER')
 
+    def _ensure_contract_settlement_type_column(self, conn):
+        """Migrate legacy settlements once, retaining only the latest final settlement."""
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_settlement'"
+        ).fetchone()
+        if not table_exists:
+            return []
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_settlement)').fetchall()}
+        if 'settlement_type' in columns:
+            return []
+
+        conn.execute('SAVEPOINT settlement_type_migration')
+        try:
+            conn.execute(
+                'ALTER TABLE contract_settlement ADD COLUMN settlement_type INTEGER NOT NULL DEFAULT 2'
+            )
+            rows = conn.execute(
+                '''SELECT settlement_id, contract_id
+                   FROM contract_settlement
+                   ORDER BY contract_id, updated_at DESC, created_at DESC, settlement_id DESC'''
+            ).fetchall()
+            retained_contracts = set()
+            duplicate_ids = []
+            affected_contract_ids = set()
+            for row in rows:
+                contract_id = row['contract_id']
+                if contract_id in retained_contracts:
+                    duplicate_ids.append(row['settlement_id'])
+                    affected_contract_ids.add(contract_id)
+                else:
+                    retained_contracts.add(contract_id)
+
+            deleted_paths = []
+            if duplicate_ids:
+                placeholders = ', '.join('?' for _ in duplicate_ids)
+                attachment_exists = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachment'"
+                ).fetchone()
+                if attachment_exists:
+                    attachment_rows = conn.execute(
+                        f'''SELECT attachment_id, file_path FROM attachment
+                            WHERE related_table = 'contract_settlement'
+                              AND related_id IN ({placeholders})''',
+                        tuple(str(item) for item in duplicate_ids),
+                    ).fetchall()
+                    deleted_paths = [row['file_path'] for row in attachment_rows if row['file_path']]
+                    conn.execute(
+                        f'''DELETE FROM attachment
+                            WHERE related_table = 'contract_settlement'
+                              AND related_id IN ({placeholders})''',
+                        tuple(str(item) for item in duplicate_ids),
+                    )
+                conn.execute(
+                    f'DELETE FROM contract_settlement WHERE settlement_id IN ({placeholders})',
+                    tuple(duplicate_ids),
+                )
+
+            for contract_id in affected_contract_ids:
+                settlement_amount = conn.execute(
+                    '''SELECT COALESCE(SUM(settlement_amount), 0)
+                       FROM contract_settlement WHERE contract_id = ?''',
+                    (contract_id,),
+                ).fetchone()[0]
+                conn.execute(
+                    '''UPDATE contract_master
+                       SET settlement_amount = ?,
+                           settlement_status = CASE
+                               WHEN settlement_required = 0 THEN 3
+                               WHEN EXISTS (
+                                   SELECT 1 FROM contract_settlement s
+                                   WHERE s.contract_id = contract_master.contract_id
+                               ) THEN 2
+                               ELSE 0
+                           END,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE contract_id = ?''',
+                    (settlement_amount, contract_id),
+                )
+            conn.execute('RELEASE SAVEPOINT settlement_type_migration')
+            return deleted_paths
+        except Exception:
+            conn.execute('ROLLBACK TO SAVEPOINT settlement_type_migration')
+            conn.execute('RELEASE SAVEPOINT settlement_type_migration')
+            raise
+
+    def _remove_unshared_attachment_files(self, paths):
+        for path in set(paths or []):
+            try:
+                shared = self._connection.execute(
+                    'SELECT 1 FROM attachment WHERE file_path = ? LIMIT 1', (path,)
+                ).fetchone()
+                if not shared and os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                continue
+
     def _ensure_contract_ocr_review_status_column(self, conn):
         table_exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_master'"
@@ -211,6 +319,36 @@ class DatabaseManager:
         columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
         if 'ocr_review_status' not in columns:
             conn.execute('ALTER TABLE contract_master ADD COLUMN ocr_review_status INTEGER')
+
+    def _ensure_contract_change_type_column(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_change'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_change)').fetchall()}
+        if 'change_type' not in columns:
+            conn.execute(
+                'ALTER TABLE contract_change ADD COLUMN change_type INTEGER NOT NULL DEFAULT 1'
+            )
+
+    def _normalize_contract_change_effective_status(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_change'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_change)').fetchall()}
+        if 'approval_status' not in columns:
+            return
+        conn.execute(
+            '''UPDATE contract_change
+               SET approval_status = CASE
+                   WHEN approval_status = 2 THEN 2
+                   ELSE 0
+               END
+               WHERE approval_status IS NULL OR approval_status NOT IN (0, 2)'''
+        )
 
     def _ensure_virtual_cross_period_conn(self, conn, project_name):
         row = conn.execute(
@@ -674,22 +812,34 @@ class DatabaseManager:
 
         filters = []
         params = []
-        if performance_status is not None:
-            filters.append('c.performance_status = ?')
-            params.append(int(performance_status))
-        if settlement_status is not None:
-            filters.append('c.settlement_status = ?')
-            params.append(int(settlement_status))
+        def add_filter(column, value, cast=None):
+            if value is None:
+                return
+            values = list(value) if isinstance(value, (list, tuple, set)) else [value]
+            if not values:
+                return
+            placeholders = ', '.join('?' for _ in values)
+            filters.append(f'{column} IN ({placeholders})')
+            params.extend(cast(item) if cast else item for item in values)
+
+        add_filter('c.performance_status', performance_status, int)
+        add_filter('c.settlement_status', settlement_status, int)
         contract_where = (' AND ' + ' AND '.join(filters)) if filters else ''
 
         project_filters = []
         project_params = []
-        if project_name:
-            project_filters.append('p.project_name = ?')
-            project_params.append(project_name)
-        if period_name:
-            project_filters.append('COALESCE(p.period_name, \'\') = ?')
-            project_params.append(period_name)
+        def add_project_filter(column, value):
+            if value is None:
+                return
+            values = list(value) if isinstance(value, (list, tuple, set)) else [value]
+            if not values:
+                return
+            placeholders = ', '.join('?' for _ in values)
+            project_filters.append(f'{column} IN ({placeholders})')
+            project_params.extend(values)
+
+        add_project_filter('p.project_name', project_name)
+        add_project_filter('COALESCE(p.period_name, \'\')', period_name)
         project_where = (' AND ' + ' AND '.join(project_filters)) if project_filters else ''
         period_filter = ''
         period_id_params = []
@@ -703,7 +853,7 @@ class DatabaseManager:
                            p.project_name, p.period_name,
                            c.contract_amount_origin, c.contract_amount_dynamic,
                            c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
-                           c.performance_status, c.settlement_status,
+                           c.performance_status, c.settlement_required, c.settlement_status,
                            c.contract_party_a, c.contract_party_b, c.sign_date,
                            c.start_date, c.end_date, c.created_at, c.updated_at,
                            COALESCE(c.is_cross_period, 0) AS is_cross_period
@@ -731,7 +881,7 @@ class DatabaseManager:
                        p.project_name, p.period_name,
                        c.contract_amount_origin, c.contract_amount_dynamic,
                        c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
-                       c.performance_status, c.settlement_status,
+                       c.performance_status, c.settlement_required, c.settlement_status,
                        c.contract_party_a, c.contract_party_b, c.sign_date,
                        c.start_date, c.end_date, c.created_at, c.updated_at,
                        0 AS is_cross_period
@@ -763,7 +913,7 @@ class DatabaseManager:
                        a.allocated_supplement_amount AS supplement_amount,
                        a.allocated_change_amount AS change_amount,
                        a.allocated_output_amount AS application_amount,
-                       c.performance_status, c.settlement_status,
+                       c.performance_status, c.settlement_required, c.settlement_status,
                        c.contract_party_a, c.contract_party_b, c.sign_date,
                        c.start_date, c.end_date, c.created_at, c.updated_at,
                        1 AS is_cross_period
@@ -939,6 +1089,7 @@ class DatabaseManager:
                 'key': field['key'],
                 'label': field['label'],
                 'default': field['default'],
+                'kind': field.get('kind', 'text'),
             }
             for field in CONTRACT_EXPORT_FIELDS
         ]
@@ -990,6 +1141,16 @@ class DatabaseManager:
             where_parts.append('p.project_period_id = ?')
             params.append(int(project_period_id))
 
+        party_a_keyword = str(filters.get('party_a_keyword') or '').strip()
+        if party_a_keyword:
+            where_parts.append("COALESCE(c.contract_party_a, '') LIKE ?")
+            params.append(f'%{party_a_keyword}%')
+
+        party_b_keyword = str(filters.get('party_b_keyword') or '').strip()
+        if party_b_keyword:
+            where_parts.append("COALESCE(c.contract_party_b, '') LIKE ?")
+            params.append(f'%{party_b_keyword}%')
+
         sign_date_from = str(filters.get('sign_date_from') or '').strip()
         sign_date_to = str(filters.get('sign_date_to') or '').strip()
         try:
@@ -1021,6 +1182,13 @@ class DatabaseManager:
             where_parts.append('c.settlement_status = ?')
             params.append(int(settlement_status))
 
+        settlement_required = filters.get('settlement_required')
+        if settlement_required == 'unset':
+            where_parts.append('c.settlement_required IS NULL')
+        elif settlement_required not in (None, '', 'all'):
+            where_parts.append('c.settlement_required = ?')
+            params.append(int(settlement_required))
+
         statistics_scope = filters.get('statistics_scope')
         if statistics_scope in ('contract', 'project_period'):
             statistic_rows = self.get_contract_statistics_rows(
@@ -1041,6 +1209,16 @@ class DatabaseManager:
                     continue
                 if project_name and row.get('project_name') != project_name:
                     continue
+                if party_a_keyword and party_a_keyword.lower() not in str(row.get('contract_party_a') or '').lower():
+                    continue
+                if party_b_keyword and party_b_keyword.lower() not in str(row.get('contract_party_b') or '').lower():
+                    continue
+                if settlement_required == 'unset' and row.get('settlement_required') is not None:
+                    continue
+                if settlement_required not in (None, '', 'all', 'unset') and int(
+                    row.get('settlement_required') or 0
+                ) != int(settlement_required):
+                    continue
                 if is_cross_period not in (None, '', 'all') and int(row.get('is_cross_period') or 0) != int(is_cross_period):
                     continue
                 if sign_date_from and str(row.get('sign_date') or '') < sign_date_from:
@@ -1056,7 +1234,12 @@ class DatabaseManager:
                 }
                 filtered_rows.append({key: row.get(key, '') for key in selected_fields})
             fields = [
-                {'key': field_map[key]['key'], 'label': field_map[key]['label'], 'default': field_map[key]['default']}
+                {
+                    'key': field_map[key]['key'],
+                    'label': field_map[key]['label'],
+                    'default': field_map[key]['default'],
+                    'kind': field_map[key].get('kind', 'text'),
+                }
                 for key in selected_fields
             ]
             return {'fields': fields, 'rows': filtered_rows}
@@ -1077,6 +1260,7 @@ class DatabaseManager:
                 'key': field_map[key]['key'],
                 'label': field_map[key]['label'],
                 'default': field_map[key]['default'],
+                'kind': field_map[key].get('kind', 'text'),
             }
             for key in selected_fields
         ]

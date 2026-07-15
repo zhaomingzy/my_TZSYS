@@ -3,21 +3,70 @@
 # ============================================================
 
 import os
+import queue
+import shutil
 import sqlite3
+import threading
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
-from src.models.attachment_manager import create_attachment_record
+from src.models.attachment_manager import (
+    create_attachment_record,
+    delete_attachment_record,
+    list_attachments,
+)
 from src.models.db_manager import db
+from src.models.contract_change_recognizer import recognize_change_file
+from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
+from src.views.contract_selector import SearchableContractSelector
+from src.views.date_picker import DatePickerEntry
+from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
-APPROVAL_STATUS = {'待审批': 0, '审批中': 1, '已通过': 2, '已驳回': 3}
-APPROVAL_STATUS_LABELS = {value: key for key, value in APPROVAL_STATUS.items()}
+EFFECTIVE_STATUS = {'暂估待生效': 0, '已生效': 2}
+EFFECTIVE_STATUS_LABELS = {value: key for key, value in EFFECTIVE_STATUS.items()}
+CHANGE_TYPES = {'设计变更': 1, '工程签证': 2}
+CHANGE_TYPE_LABELS = {value: key for key, value in CHANGE_TYPES.items()}
+CHANGE_TYPE_FIELD_LABELS = {
+    '设计变更': {
+        'change_no': '变更编号', 'change_name': '变更名称', 'sign_date': '变更日期',
+        'change_content': '变更内容',
+    },
+    '工程签证': {
+        'change_no': '签证编号', 'change_name': '签证名称', 'sign_date': '签证日期',
+        'change_content': '签证内容',
+    },
+}
+NEUTRAL_CHANGE_FIELD_LABELS = {
+    'change_no': '编号', 'change_name': '变更签证名称', 'sign_date': '变更日期', 'change_content': '变更内容',
+}
 
 NUMERIC_LIST_COLUMNS = {'change_id', 'change_amount'}
 DATE_LIST_COLUMNS = {'sign_date', 'created_at', 'updated_at'}
+CHANGE_MANUAL_ENTRY_STYLE = 'ChangeManual.TEntry'
+CHANGE_MANUAL_COMBO_STYLE = 'ChangeManual.TCombobox'
+
+
+def configure_change_field_styles():
+    style = ttk.Style()
+    style.configure(CHANGE_MANUAL_ENTRY_STYLE, fieldbackground='#EAF3FF', bordercolor='#B8D9FF')
+    style.map(CHANGE_MANUAL_ENTRY_STYLE, fieldbackground=[('readonly', '#EAF3FF'), ('focus', '#FFFFFF')])
+    style.configure(CHANGE_MANUAL_COMBO_STYLE, fieldbackground='#EAF3FF', bordercolor='#B8D9FF')
+    style.map(CHANGE_MANUAL_COMBO_STYLE, fieldbackground=[('readonly', '#EAF3FF'), ('focus', '#FFFFFF')])
+
+
+def add_field_label(parent, text, row, column, required=False, sticky=tk.E):
+    frame = ttk.Frame(parent)
+    frame.grid(row=row, column=column, sticky=sticky, padx=4, pady=4)
+    label = ttk.Label(frame, text=f'{text}:')
+    label.pack(side=tk.LEFT)
+    if required:
+        ttk.Label(frame, text='*', foreground='#C62828', font=('Microsoft YaHei', 10, 'bold')).pack(
+            side=tk.LEFT, padx=(2, 0)
+        )
+    return label
 
 
 def parse_contract_id(contract_text):
@@ -29,11 +78,40 @@ def parse_contract_id(contract_text):
         return None
 
 
+def get_change_recognition_field_labels(recognized):
+    """Return the user-facing recognition fields for the detected change type."""
+    change_type = (recognized or {}).get('change_type')
+    labels = CHANGE_TYPE_FIELD_LABELS.get(change_type, NEUTRAL_CHANGE_FIELD_LABELS)
+    return {'change_type': '变更类型', **labels, 'change_amount': '增减金额'}
+
+
 def parse_change_amount(amount_text):
     try:
         return float(str(amount_text or '').strip() or 0)
     except ValueError as exc:
         raise ValueError('增减金额必须是数字，正数代表增加，负数代表减少') from exc
+
+
+def validate_required_text(value, field_name):
+    value = str(value or '').strip()
+    if not value:
+        raise ValueError(f'{field_name}不能为空')
+    return value
+
+
+def validate_required_change_date(value):
+    value = validate_required_text(value, '日期')
+    try:
+        datetime.strptime(value, '%Y-%m-%d')
+    except ValueError as exc:
+        raise ValueError('日期格式无效，请填写 YYYY-MM-DD') from exc
+    return value
+
+
+def validate_required_change_amount(value):
+    if not str(value or '').strip():
+        raise ValueError('增减金额不能为空')
+    return parse_change_amount(value)
 
 
 def format_money(value):
@@ -98,16 +176,25 @@ def normalize_change_values(database, values):
     project_period_id = get_contract_project_period_id(database, contract_id)
     if not project_period_id:
         raise ValueError('原合同不存在')
+    if values.get('change_type') in (None, ''):
+        raise ValueError('请选择变更类型')
+    change_type = int(values['change_type'])
+    if change_type not in CHANGE_TYPE_LABELS:
+        raise ValueError('请选择变更类型')
+    approval_status = int(values.get('approval_status', EFFECTIVE_STATUS['暂估待生效']))
+    if approval_status not in EFFECTIVE_STATUS_LABELS:
+        raise ValueError('请选择有效生效状态')
 
     return {
         'contract_id': contract_id,
         'project_period_id': project_period_id,
-        'change_no': str(values.get('change_no') or '').strip(),
-        'change_name': str(values.get('change_name') or '').strip(),
-        'change_content': str(values.get('change_content') or '').strip(),
-        'change_amount': parse_change_amount(values.get('change_amount')),
-        'sign_date': str(values.get('sign_date') or '').strip(),
-        'approval_status': APPROVAL_STATUS['已通过'],
+        'change_no': validate_required_text(values.get('change_no'), '编号'),
+        'change_name': validate_required_text(values.get('change_name'), '变更签证名称'),
+        'change_type': change_type,
+        'change_content': validate_required_text(values.get('change_content'), '变更内容'),
+        'change_amount': validate_required_change_amount(values.get('change_amount')),
+        'sign_date': validate_required_change_date(values.get('sign_date')),
+        'approval_status': approval_status,
         'file_id': values.get('file_id'),
         'remark': str(values.get('remark') or '').strip(),
     }
@@ -120,6 +207,7 @@ def save_contract_change(database, values, change_id=None):
         data['project_period_id'],
         data['change_no'],
         data['change_name'],
+        data['change_type'],
         data['change_content'],
         data['change_amount'],
         data['sign_date'],
@@ -131,11 +219,11 @@ def save_contract_change(database, values, change_id=None):
         change_id = database.execute_write(
             '''
             INSERT INTO contract_change (
-                contract_id, project_period_id, change_no, change_name,
+                contract_id, project_period_id, change_no, change_name, change_type,
                 change_content, change_amount, sign_date, approval_status,
                 file_id, remark
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''',
             params,
         )
@@ -147,6 +235,7 @@ def save_contract_change(database, values, change_id=None):
                 project_period_id = ?,
                 change_no = ?,
                 change_name = ?,
+                change_type = ?,
                 change_content = ?,
                 change_amount = ?,
                 sign_date = ?,
@@ -172,6 +261,18 @@ def delete_contract_change(database, change_id):
         database.refresh_contract_rollups(rows[0]['contract_id'])
 
 
+def sync_change_primary_attachment(database, change_id):
+    """Keep file_id aligned with the newest remaining change attachment."""
+    attachments = list_attachments('contract_change', change_id, database=database)
+    file_id = str(attachments[0]['attachment_id']) if attachments else None
+    database.execute_write(
+        '''UPDATE contract_change
+           SET file_id = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE change_id = ?''',
+        (file_id, change_id),
+    )
+
+
 def get_contract_change_rows(database):
     return database.execute_query(
         '''
@@ -181,10 +282,13 @@ def get_contract_change_rows(database):
             ch.project_period_id,
             ch.change_no,
             ch.change_name,
+            ch.change_type,
+            CASE ch.change_type WHEN 1 THEN '设计变更' WHEN 2 THEN '工程签证' ELSE '' END AS change_type_label,
             ch.change_content,
             ch.change_amount,
             ch.sign_date,
             ch.approval_status,
+            CASE ch.approval_status WHEN 0 THEN '暂估待生效' WHEN 2 THEN '已生效' ELSE '' END AS approval_status_label,
             ch.file_id,
             ch.remark,
             ch.created_at,
@@ -217,7 +321,6 @@ def get_contract_change_detail(database, change_id):
             p.period_name,
             p.project_period_code,
             a.file_name AS attachment_name,
-            a.file_path AS attachment_path,
             a.file_size AS attachment_size,
             a.uploaded_at AS attachment_uploaded_at
         FROM contract_change ch
@@ -242,7 +345,9 @@ def sort_change_rows(rows, column, descending=False):
         if key == 'project_period':
             return format_project_period(row)
         if key == 'approval_status':
-            return APPROVAL_STATUS_LABELS.get(row.get('approval_status'), '')
+            return EFFECTIVE_STATUS_LABELS.get(row.get('approval_status'), '')
+        if key == 'change_type':
+            return CHANGE_TYPE_LABELS.get(row.get('change_type'), '')
         if key == 'attachment_name':
             return row.get('attachment_name') or (f'附件ID {row["file_id"]}' if row.get('file_id') else '')
         return row.get(key)
@@ -279,12 +384,14 @@ class ContractChangeEntryDialog:
         self.change_id = change_id
         self.existing_file_id = None
         self.file_path = None
+        configure_change_field_styles()
 
         self.window = tk.Toplevel(parent)
         self.window.title('修改变更签证' if change_id else '新建变更签证')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
-        self.window.minsize(760, 360)
+        self.window.geometry('1280x760')
+        self.window.minsize(1160, 680)
 
         main = ttk.Frame(self.window, padding=12)
         main.pack(fill=tk.BOTH, expand=True)
@@ -292,27 +399,62 @@ class ContractChangeEntryDialog:
         form = ttk.LabelFrame(main, text='变更签证源数据', padding=10)
         form.pack(fill=tk.X)
         self.fields = {}
+        self.field_vars = {}
 
-        ttk.Label(form, text='原合同:').grid(row=0, column=0, sticky=tk.E, padx=4, pady=4)
-        self.contract_combo = ttk.Combobox(form, width=64, state='readonly')
-        self.contract_combo.grid(row=0, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
-        self.load_contracts()
+        add_field_label(form, '搜索合同', 0, 0)
+        self.contract_options = get_contract_options(db)
+        self.contract_selector = SearchableContractSelector(form, self.contract_options)
+        self.contract_selector.grid(row=0, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
+
+        add_field_label(form, '变更类型', 1, 0, required=True)
+        self.change_type_combo = ttk.Combobox(
+            form, values=tuple(CHANGE_TYPES), width=22, state='readonly', style=CHANGE_MANUAL_COMBO_STYLE
+        )
+        self.change_type_combo.grid(row=1, column=1, sticky=tk.EW, padx=4, pady=4)
+        self.change_type_combo.set('')
+        self.change_type_combo.bind('<<ComboboxSelected>>', self.on_change_type_selected)
+
+        add_field_label(form, '生效状态', 1, 2, required=True)
+        self.approval_status_combo = ttk.Combobox(
+            form, values=tuple(EFFECTIVE_STATUS), width=22, state='readonly', style=CHANGE_MANUAL_COMBO_STYLE
+        )
+        self.approval_status_combo.grid(row=1, column=3, sticky=tk.EW, padx=4, pady=4)
+        self.approval_status_combo.set('暂估待生效')
 
         definitions = [
-            ('签证编号', 1, 0), ('签证名称', 1, 1), ('签证日期', 1, 2),
-            ('增减金额', 2, 0), ('备注', 2, 1),
+            ('change_no', '签证编号', 2, 0), ('change_name', '签证名称', 2, 1),
+            ('sign_date', '签证日期', 2, 2), ('change_amount', '增减金额', 3, 0),
+            ('remark', '备注', 3, 1),
         ]
-        for label, row, col in definitions:
-            ttk.Label(form, text=f'{label}:').grid(row=row, column=col * 2, sticky=tk.E, padx=4, pady=4)
-
-        for label, row, col in definitions:
-            entry = ttk.Entry(form, width=22)
-            entry.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
-            self.fields[label] = entry
-
-        ttk.Label(form, text='变更内容:').grid(row=3, column=0, sticky=tk.NE, padx=4, pady=4)
-        self.change_content_text = tk.Text(form, width=78, height=5, wrap=tk.WORD)
-        self.change_content_text.grid(row=3, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
+        self.field_labels = {}
+        required_field_keys = {'change_no', 'change_name', 'sign_date', 'change_amount'}
+        for key, label, row, col in definitions:
+            field_label = add_field_label(
+                form, label, row, col * 2, required=key in required_field_keys
+            )
+            self.field_labels[key] = field_label
+            if key == 'sign_date':
+                variable = tk.StringVar()
+                date_picker = DatePickerEntry(
+                    form, textvariable=variable, width=16, entry_style=CHANGE_MANUAL_ENTRY_STYLE,
+                )
+                date_picker.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
+                self.fields[key] = date_picker
+                self.field_vars[key] = variable
+            else:
+                entry = ttk.Entry(form, width=22, style=CHANGE_MANUAL_ENTRY_STYLE)
+                entry.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
+                self.fields[key] = entry
+        self.field_labels['change_content'] = add_field_label(
+            form, '内容', 4, 0, required=True, sticky=tk.NE
+        )
+        self.change_content_text = tk.Text(
+            form, width=78, height=5, wrap=tk.WORD, background='#EAF3FF',
+            borderwidth=1, relief=tk.SOLID, highlightthickness=1,
+            highlightbackground='#B8D9FF', highlightcolor='#B8D9FF', insertbackground='#1C1C1E',
+        )
+        self.change_content_text.grid(row=4, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
+        self.update_type_field_labels()
 
         for col in (1, 3, 5):
             form.columnconfigure(col, weight=1)
@@ -322,6 +464,9 @@ class ContractChangeEntryDialog:
         self.file_label = ttk.Label(file_frame, text='未选择附件')
         self.file_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(file_frame, text='选择附件', command=self.browse_file).pack(side=tk.LEFT, padx=4)
+        self.recognize_button = ttk.Button(file_frame, text='识别字段', command=self.on_recognize_file)
+        self.recognize_button.pack(side=tk.LEFT, padx=4)
+        ttk.Button(file_frame, text='AI复核设置', command=self.open_ai_review_settings).pack(side=tk.LEFT, padx=4)
 
         actions = ttk.Frame(main)
         actions.pack(fill=tk.X, pady=(12, 0))
@@ -333,14 +478,19 @@ class ContractChangeEntryDialog:
 
     def load_contracts(self, selected_id=None):
         self.contract_options = get_contract_options(db)
-        self.contract_combo['values'] = [option['label'] for option in self.contract_options]
-        if selected_id is not None:
-            for option in self.contract_options:
-                if option['id'] == selected_id:
-                    self.contract_combo.set(option['label'])
-                    return
-        if self.contract_options and not self.contract_combo.get():
-            self.contract_combo.set(self.contract_options[0]['label'])
+        self.contract_selector.set_options(self.contract_options, selected_id=selected_id)
+
+    def on_change_type_selected(self, _event=None):
+        self.update_type_field_labels()
+
+    def update_type_field_labels(self):
+        labels = CHANGE_TYPE_FIELD_LABELS.get(
+            self.change_type_combo.get(), NEUTRAL_CHANGE_FIELD_LABELS
+        )
+        for key, label in labels.items():
+            field_label = self.field_labels.get(key)
+            if field_label is not None:
+                field_label.configure(text=f'{label}:')
 
     def load_existing_change(self):
         row = get_contract_change_detail(db, self.change_id)
@@ -349,18 +499,21 @@ class ContractChangeEntryDialog:
             self.window.destroy()
             return
         self.load_contracts(row['contract_id'])
+        self.change_type_combo.set(CHANGE_TYPE_LABELS.get(row['change_type'], '设计变更'))
+        self.update_type_field_labels()
+        self.approval_status_combo.set(
+            EFFECTIVE_STATUS_LABELS.get(row['approval_status'], '暂估待生效')
+        )
         values = {
-            '签证编号': row['change_no'],
-            '签证名称': row['change_name'],
-            '签证日期': row['sign_date'],
-            '增减金额': row['change_amount'],
-            '备注': row['remark'],
+            'change_no': row['change_no'],
+            'change_name': row['change_name'],
+            'sign_date': row['sign_date'],
+            'change_amount': row['change_amount'],
+            'remark': row['remark'],
         }
         for label, value in values.items():
-            self.fields[label].delete(0, tk.END)
-            self.fields[label].insert(0, '' if value is None else str(value))
-        self.change_content_text.delete('1.0', tk.END)
-        self.change_content_text.insert('1.0', row['change_content'] or '')
+            self.set_field_value(label, '' if value is None else str(value))
+        self.set_field_value('change_content', row['change_content'] or '')
         self.existing_file_id = row['file_id']
         if self.existing_file_id:
             attachment_name = row.get('attachment_name') or f'附件ID {self.existing_file_id}'
@@ -372,17 +525,109 @@ class ContractChangeEntryDialog:
             self.file_path = path
             self.file_label.config(text=f'已选: {os.path.basename(path)}')
 
+    def open_ai_review_settings(self):
+        AiReviewSettingsDialog(self.window)
+
+    def get_field_value(self, key):
+        if key == 'change_content':
+            return self.change_content_text.get('1.0', 'end-1c').strip()
+        if key in self.field_vars:
+            return self.field_vars[key].get().strip()
+        return self.fields[key].get().strip()
+
+    def set_field_value(self, key, value):
+        if key == 'change_content':
+            self.change_content_text.delete('1.0', tk.END)
+            self.change_content_text.insert('1.0', value)
+            return
+        if key in self.field_vars:
+            self.field_vars[key].set(value)
+            return
+        self.fields[key].delete(0, tk.END)
+        self.fields[key].insert(0, value)
+
+    def apply_recognized_fields(self, recognized):
+        recognized_type = recognized.get('change_type')
+        if recognized_type in CHANGE_TYPES:
+            self.change_type_combo.set(recognized_type)
+            self.update_type_field_labels()
+        applied = []
+        for key in ('change_no', 'change_name', 'sign_date', 'change_content', 'change_amount'):
+            value = recognized.get(key)
+            if value:
+                self.set_field_value(key, str(value))
+                applied.append(key)
+        return applied
+
+    def on_recognize_file(self):
+        if not self.file_path:
+            messagebox.showwarning('提示', '请先选择变更签证附件', parent=self.window)
+            return
+        extension = os.path.splitext(self.file_path)[1].lower()
+        if extension not in {'.docx', '.pdf'}:
+            messagebox.showwarning('提示', '自动识别仅支持 Word .docx 或 PDF 文件', parent=self.window)
+            return
+        self.recognize_button.configure(state=tk.DISABLED)
+        progress_dialog = RecognitionProgressDialog(self.window)
+        result_queue = queue.Queue()
+
+        def report_status(status):
+            result_queue.put(('status', status))
+
+        def recognize_worker():
+            try:
+                recognized = recognize_change_file(
+                    self.file_path, progress_callback=report_status, include_source_text=True,
+                )
+                result_queue.put(('success', recognized))
+            except Exception as exc:
+                result_queue.put(('error', str(exc)))
+
+        threading.Thread(target=recognize_worker, daemon=True).start()
+
+        def poll_result():
+            try:
+                while True:
+                    event, payload = result_queue.get_nowait()
+                    if event == 'status':
+                        progress_dialog.set_status(payload)
+                        continue
+                    progress_dialog.close()
+                    self.recognize_button.configure(state=tk.NORMAL)
+                    if event == 'error':
+                        messagebox.showerror('识别失败', payload, parent=self.window)
+                    else:
+                        self.complete_recognition(payload)
+                    return
+            except queue.Empty:
+                self.window.after(100, poll_result)
+
+        self.window.after(100, poll_result)
+
+    def complete_recognition(self, recognized):
+        result = dict(recognized)
+        result.pop('_source_text', None)
+        applied = self.apply_recognized_fields(result)
+        result['_applied_fields'] = ', '.join(applied) or '未识别到可回填字段'
+        TextReportDialog(
+            self.window,
+            '变更签证识别结果',
+            result,
+            field_to_label=get_change_recognition_field_labels(result),
+        )
+
     def collect_values(self):
         return {
-            'contract_id': parse_contract_id(self.contract_combo.get()),
-            'change_no': self.fields['签证编号'].get(),
-            'change_name': self.fields['签证名称'].get(),
-            'change_content': self.change_content_text.get('1.0', tk.END),
-            'change_amount': self.fields['增减金额'].get(),
-            'sign_date': self.fields['签证日期'].get(),
-            'approval_status': APPROVAL_STATUS['已通过'],
+            'contract_id': self.contract_selector.get_selected_id(),
+            'change_type': CHANGE_TYPES.get(self.change_type_combo.get()),
+            'change_no': self.get_field_value('change_no'),
+            'change_name': self.get_field_value('change_name'),
+            'change_content': self.get_field_value('change_content'),
+            'change_amount': self.get_field_value('change_amount'),
+            'sign_date': self.get_field_value('sign_date'),
+            'approval_status': EFFECTIVE_STATUS.get(self.approval_status_combo.get()),
             'file_id': None if self.file_path else self.existing_file_id,
-            'remark': self.fields['备注'].get(),
+            'remark': self.get_field_value('remark'),
         }
 
     def on_save(self):
@@ -424,6 +669,9 @@ class ContractChangeView:
     def __init__(self, parent):
         self.parent = parent
         self.current_id = None
+        self.current_attachments = []
+        self.checked_change_ids = set()
+        self.checked_attachment_ids = set()
         self.detail_vars = {}
         self.sort_column = 'change_id'
         self.sort_descending = True
@@ -444,34 +692,45 @@ class ContractChangeView:
         ttk.Button(actions, text='修改', command=self.open_edit_change).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='删除', command=self.on_delete).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='刷新', command=self.refresh).pack(side=tk.LEFT, padx=4)
+        self.ledger_tools = LedgerToolController(
+            self, actions, '变更签证', 'change_id', self.checked_change_ids, '签证日期', 'sign_date',
+            (
+                ExportColumn('change_no', '编号'), ExportColumn('change_name', '变更签证名称'),
+                ExportColumn('contract_no', '原合同编号'), ExportColumn('contract_name', '原合同名称'),
+                ExportColumn('project_name', '项目名称'), ExportColumn('period_name', '分期名称'),
+                ExportColumn('change_type_label', '变更类型'), ExportColumn('change_amount', '增减金额', 'number'),
+                ExportColumn('sign_date', '签证日期', 'date'), ExportColumn('approval_status_label', '生效状态'),
+                ExportColumn('created_at', '创建时间'), ExportColumn('updated_at', '更新时间'),
+            ),
+            lambda row: f'{row.get("change_name")}_{row.get("change_no")}', 'contract_change', db,
+            extra_filters=(
+                ('变更类型', 'change_type_label', tuple(CHANGE_TYPES)),
+                ('生效状态', 'approval_status_label', tuple(EFFECTIVE_STATUS)),
+            ),
+        )
 
         list_frame = ttk.LabelFrame(main, text='变更签证清单', padding=5)
         list_frame.pack(fill=tk.BOTH, expand=True)
-        self.columns = (
+        self.business_columns = (
             'change_id', 'change_no', 'change_name', 'contract_no', 'contract_name',
-            'project_period', 'change_amount', 'sign_date',
+            'project_period', 'change_type', 'change_amount', 'sign_date', 'approval_status',
             'attachment_name', 'created_at', 'updated_at',
         )
-        self.headers = {
-            'change_id': 'ID',
-            'change_no': '签证编号',
-            'change_name': '签证名称',
-            'contract_no': '原合同编号',
-            'contract_name': '原合同名称',
-            'project_period': '项目分期',
-            'change_amount': '增减金额',
-            'sign_date': '签证日期',
-            'attachment_name': '附件',
-            'created_at': '创建时间',
-            'updated_at': '更新时间',
-        }
+        self.columns = ('selected',) + self.business_columns
+        self.headers = ('选择',) + (
+            'ID', '编号', '变更签证名称', '原合同编号', '原合同名称',
+            '项目分期', '变更类型', '增减金额', '签证日期', '生效状态',
+            '附件', '创建时间', '更新时间',
+        )
         self.tree = ttk.Treeview(list_frame, columns=self.columns, show='headings', height=12, style='Change.Treeview')
         style = ttk.Style(self.tree)
         style.configure('Change.Treeview.Heading', relief='solid', borderwidth=1)
-        for column in self.columns:
-            self.tree.heading(column, text=self.header_text(column), command=lambda col=column: self.on_sort(col))
+        for column, header in zip(self.columns, self.headers):
+            command = '' if column == 'selected' else lambda col=column: self.on_sort(col)
+            self.tree.heading(column, text=header, command=command)
             self.tree.column(column, width=120, anchor=tk.W, stretch=False)
         self.tree.column('change_id', width=70, anchor=tk.CENTER)
+        self.tree.column('selected', width=52, minwidth=52, stretch=False, anchor=tk.CENTER)
         self.tree.column('change_amount', width=110, anchor=tk.E)
         self.tree.column('change_name', width=160)
         self.tree.column('contract_name', width=190)
@@ -488,25 +747,25 @@ class ContractChangeView:
         add_horizontal_scrollbar(list_frame, self.tree)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
+        self.tree.bind('<Button-1>', self.on_change_checkbox_click, add='+')
 
     def build_detail_fields(self, parent):
         sections = [
             ('基础字段', [
                 ('签证编号', 'change_no'), ('签证名称', 'change_name'), ('原合同编号', 'contract_no'),
-                ('原合同名称', 'contract_name'), ('项目名称', 'project_name'), ('项目分期', 'period_name'),
-                ('分期编码', 'project_period_code'), ('签证日期', 'sign_date'),
+                ('原合同名称', 'contract_name'), ('变更类型', 'change_type_label'), ('生效状态', 'approval_status_label'),
+                ('项目名称', 'project_name'), ('项目分期', 'period_name'), ('分期编码', 'project_period_code'),
+                ('签证日期', 'sign_date'),
             ]),
-            ('金额与附件', [
+            ('金额', [
                 ('增减金额', 'change_amount'), ('原合同金额', 'contract_amount_origin'), ('动态合同金额', 'contract_amount_dynamic'),
-                ('附件编号', 'file_id'), ('附件名称', 'attachment_name'), ('附件大小', 'attachment_size'),
-                ('附件上传时间', 'attachment_uploaded_at'),
             ]),
             ('记录信息', [
                 ('创建时间', 'created_at'), ('更新时间', 'updated_at'),
             ]),
         ]
         self.amount_keys = {'change_amount', 'contract_amount_origin', 'contract_amount_dynamic'}
-        self.detail_text_keys = {'change_content', 'remark', 'attachment_path'}
+        self.detail_text_keys = {'change_content', 'remark'}
         row_offset = 0
         for title, fields in sections:
             ttk.Label(parent, text=title).grid(row=row_offset, column=0, sticky=tk.W, pady=(4, 1))
@@ -521,7 +780,7 @@ class ContractChangeView:
                 )
             row_offset += 1 + (len(fields) + 3) // 4
 
-        text_fields = [('变更内容', 'change_content'), ('备注', 'remark'), ('附件路径', 'attachment_path')]
+        text_fields = [('变更内容', 'change_content'), ('备注', 'remark')]
         for label, key in text_fields:
             ttk.Label(parent, text=f'{label}:').grid(row=row_offset, column=0, sticky=tk.NE, padx=4, pady=3)
             text = tk.Text(parent, height=2, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1)
@@ -530,39 +789,64 @@ class ContractChangeView:
             self.detail_vars[key] = text
             row_offset += 1
 
+        ttk.Label(parent, text='签证附件:').grid(row=row_offset, column=0, sticky=tk.NW, padx=4, pady=4)
+        attachment_frame = ttk.Frame(parent)
+        attachment_frame.grid(row=row_offset, column=1, columnspan=7, sticky=tk.EW, padx=4, pady=4)
+        self.attachment_tree = ttk.Treeview(
+            attachment_frame,
+            columns=('file_name', 'file_type', 'file_size', 'uploaded_at'),
+            show='headings', height=4,
+        )
+        attachment_headers = ('文件名', '格式', '大小', '上传时间')
+        widths = {'file_name': 360, 'file_type': 90, 'file_size': 100, 'uploaded_at': 155}
+        for column, header in zip(self.attachment_tree['columns'], attachment_headers):
+            self.attachment_tree.heading(column, text=header)
+            self.attachment_tree.column(column, width=widths[column], stretch=False, anchor=tk.W)
+        self.attachment_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        attachment_scrollbar = ttk.Scrollbar(attachment_frame, orient=tk.VERTICAL, command=self.attachment_tree.yview)
+        attachment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.attachment_tree.configure(yscrollcommand=attachment_scrollbar.set)
+        self.attachment_tree.bind('<Double-1>', self.on_attachment_double_click)
+
+        attachment_actions = ttk.Frame(parent)
+        attachment_actions.grid(row=row_offset + 1, column=1, columnspan=7, sticky=tk.W, padx=4, pady=(0, 4))
+        ttk.Button(attachment_actions, text='上传附件', command=self.upload_change_attachment).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(attachment_actions, text='下载附件', command=self.download_selected_attachment).pack(side=tk.LEFT, padx=4)
+        ttk.Button(attachment_actions, text='删除附件', command=self.delete_selected_attachment).pack(side=tk.LEFT, padx=4)
+
         for col in (0, 2, 4, 6):
             parent.columnconfigure(col, minsize=78)
         for col in (1, 3, 5, 7):
             parent.columnconfigure(col, weight=1, minsize=120)
-
-    def header_text(self, column):
-        suffix = ''
-        if column == self.sort_column:
-            suffix = ' [降]' if self.sort_descending else ' [升]'
-        return f'{self.headers[column]}{suffix} │'
 
     def refresh(self, selected_id=None):
         target_id = selected_id if selected_id is not None else self.current_id
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        rows = get_contract_change_rows(db)
+        rows = self.ledger_tools.prepare_rows(get_contract_change_rows(db))
         rows = sort_change_rows(rows, self.sort_column, self.sort_descending)
-        for column in self.columns:
-            self.tree.heading(column, text=self.header_text(column))
+        for column, header in zip(self.columns, self.headers):
+            suffix = ''
+            if column == self.sort_column:
+                suffix = ' [降]' if self.sort_descending else ' [升]'
+            self.tree.heading(column, text=header + suffix)
 
         selected_item = None
         for row in rows:
             item_id = str(row['change_id'])
             values = {
+                'selected': '☑' if row['change_id'] in self.checked_change_ids else '☐',
                 'change_id': row['change_id'],
                 'change_no': row['change_no'] or '',
                 'change_name': row['change_name'] or '',
                 'contract_no': row['contract_no'] or '',
                 'contract_name': row['contract_name'] or '',
                 'project_period': format_project_period(row),
+                'change_type': CHANGE_TYPE_LABELS.get(row['change_type'], ''),
                 'change_amount': format_money(row['change_amount']),
                 'sign_date': row['sign_date'] or '',
+                'approval_status': EFFECTIVE_STATUS_LABELS.get(row['approval_status'], ''),
                 'attachment_name': row['attachment_name'] or (f'附件ID {row["file_id"]}' if row['file_id'] else ''),
                 'created_at': row['created_at'] or '',
                 'updated_at': row['updated_at'] or '',
@@ -580,6 +864,8 @@ class ContractChangeView:
             self.clear_detail()
 
     def on_sort(self, column):
+        if column == 'selected':
+            return
         if self.sort_column == column:
             self.sort_descending = not self.sort_descending
         else:
@@ -591,7 +877,7 @@ class ContractChangeView:
         selection = self.tree.selection()
         if not selection:
             return
-        self.current_id = int(self.tree.item(selection[0])['values'][0])
+        self.current_id = int(self.tree.item(selection[0])['values'][1])
         row = get_contract_change_detail(db, self.current_id)
         if not row:
             self.clear_detail()
@@ -601,12 +887,32 @@ class ContractChangeView:
             row = get_contract_change_detail(db, self.current_id) or row
 
         detail_values = dict(row)
+        detail_values.update({
+            'change_type_label': CHANGE_TYPE_LABELS.get(row['change_type'], ''),
+            'approval_status_label': EFFECTIVE_STATUS_LABELS.get(row['approval_status'], ''),
+        })
         for key, target in self.detail_vars.items():
             value = detail_values.get(key)
             if key in self.detail_text_keys:
                 self.set_text_value(target, value)
             else:
                 target.set(format_money(value) if key in self.amount_keys else ('' if value is None else str(value)))
+        self.load_attachments()
+
+    def on_change_checkbox_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) != '#1':
+            return
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        change_id = int(self.tree.item(item_id)['values'][1])
+        if change_id in self.checked_change_ids:
+            self.checked_change_ids.remove(change_id)
+        else:
+            self.checked_change_ids.add(change_id)
+        self.tree.set(item_id, 'selected', '☑' if change_id in self.checked_change_ids else '☐')
+        self.ledger_tools.sync_selection_button()
+        return 'break'
 
     def set_text_value(self, widget, value):
         widget.configure(state=tk.NORMAL)
@@ -616,11 +922,117 @@ class ContractChangeView:
 
     def clear_detail(self):
         self.current_id = None
+        self.current_attachments = []
         for key, target in self.detail_vars.items():
             if key in self.detail_text_keys:
                 self.set_text_value(target, '')
             else:
                 target.set('')
+        for item in self.attachment_tree.get_children():
+            self.attachment_tree.delete(item)
+
+    @staticmethod
+    def format_attachment_size(size):
+        if size in (None, ''):
+            return ''
+        value = float(size)
+        for unit in ('B', 'KB', 'MB', 'GB'):
+            if value < 1024 or unit == 'GB':
+                return f'{value:.0f} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+            value /= 1024
+        return ''
+
+    def load_attachments(self):
+        for item in self.attachment_tree.get_children():
+            self.attachment_tree.delete(item)
+        self.current_attachments = list_attachments('contract_change', self.current_id)
+        for attachment in self.current_attachments:
+            self.attachment_tree.insert(
+                '', tk.END, iid=str(attachment['attachment_id']),
+                values=(
+                    attachment['file_name'], attachment.get('file_type') or '',
+                    self.format_attachment_size(attachment.get('file_size')),
+                    attachment.get('uploaded_at') or '',
+                ),
+            )
+
+    def get_selected_attachment(self):
+        selection = self.attachment_tree.selection()
+        if not selection:
+            return None
+        return next(
+            (item for item in self.current_attachments if str(item['attachment_id']) == str(selection[0])),
+            None,
+        )
+
+    def on_attachment_double_click(self, _event):
+        self.preview_selected_attachment()
+
+    def upload_change_attachment(self):
+        if not self.current_id:
+            messagebox.showwarning('提示', '请先选择一条变更签证记录')
+            return
+        path = filedialog.askopenfilename(parent=self.parent.winfo_toplevel(), title='上传变更签证附件')
+        if not path:
+            return
+        try:
+            create_attachment_record(
+                path, related_table='contract_change', related_id=self.current_id,
+                description='变更签证附件',
+            )
+            sync_change_primary_attachment(db, self.current_id)
+        except Exception as exc:
+            messagebox.showerror('错误', f'上传附件失败: {exc}')
+            return
+        self.on_select(None)
+
+    def delete_selected_attachment(self):
+        attachment = self.get_selected_attachment()
+        if not attachment:
+            messagebox.showwarning('提示', '请先选择一个附件')
+            return
+        if not messagebox.askyesno('确认删除', f'确定删除附件“{attachment["file_name"]}”？'):
+            return
+        try:
+            delete_attachment_record(attachment['attachment_id'])
+            sync_change_primary_attachment(db, self.current_id)
+        except Exception as exc:
+            messagebox.showerror('错误', f'删除附件失败: {exc}')
+            return
+        self.on_select(None)
+
+    def preview_selected_attachment(self):
+        attachment = self.get_selected_attachment()
+        if not attachment:
+            messagebox.showwarning('提示', '请先选择一个附件')
+            return
+        if not os.path.isfile(attachment['file_path']):
+            messagebox.showerror('错误', f'附件文件不存在：\n{attachment["file_path"]}')
+            return
+        try:
+            os.startfile(attachment['file_path'])
+        except Exception as exc:
+            messagebox.showerror('错误', f'打开附件失败: {exc}')
+
+    def download_selected_attachment(self):
+        attachment = self.get_selected_attachment()
+        if not attachment:
+            messagebox.showwarning('提示', '请先选择一个附件')
+            return
+        if not os.path.isfile(attachment['file_path']):
+            messagebox.showerror('错误', f'附件文件不存在：\n{attachment["file_path"]}')
+            return
+        target_path = filedialog.asksaveasfilename(
+            parent=self.parent.winfo_toplevel(), title='下载附件', initialfile=attachment['file_name'],
+        )
+        if not target_path:
+            return
+        try:
+            shutil.copy2(attachment['file_path'], target_path)
+        except Exception as exc:
+            messagebox.showerror('错误', f'下载附件失败: {exc}')
+            return
+        messagebox.showinfo('成功', f'附件已保存到：\n{target_path}')
 
     def open_new_change(self):
         ContractChangeEntryDialog(self.parent, lambda change_id: self.refresh(change_id))
@@ -636,18 +1048,23 @@ class ContractChangeView:
         )
 
     def on_delete(self):
-        if not self.current_id:
+        selected_ids = set(self.checked_change_ids)
+        if not selected_ids and self.current_id:
+            selected_ids = {self.current_id}
+        if not selected_ids:
             messagebox.showwarning('提示', '请先选择一条变更签证记录')
             return
-        if not messagebox.askyesno('确认删除', '确定删除选中的变更签证？'):
+        if not confirm_batch_delete(self.parent, '变更签证', len(selected_ids)):
             return
         try:
-            delete_contract_change(db, self.current_id)
+            for change_id in selected_ids:
+                delete_contract_change(db, change_id)
         except sqlite3.IntegrityError as exc:
             messagebox.showerror('错误', f'删除失败，记录仍被引用: {exc}')
             return
         except Exception as exc:
             messagebox.showerror('错误', f'删除失败: {exc}')
             return
+        self.checked_change_ids.difference_update(selected_ids)
         self.refresh()
-        messagebox.showinfo('成功', '变更签证已删除')
+        messagebox.showinfo('成功', f'已删除 {len(selected_ids)} 条变更签证')

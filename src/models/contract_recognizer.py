@@ -17,6 +17,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..
 PDF_EXTRACT_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'extract_pdf_text.mjs')
 WINDOWS_OCR_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'ocr_images_windows.ps1')
 SUPPORTED_EXTENSIONS = {'.docx', '.pdf'}
+SCAN_OCR_DPI = 170
 
 
 def hidden_subprocess_options():
@@ -83,7 +84,7 @@ EMPTY_VALUE_PATTERNS = [
 ]
 
 
-def extract_text_from_file(file_path, progress_callback=None):
+def extract_text_from_file(file_path, progress_callback=None, text_is_sufficient=None):
     """Return text for supported local contract files."""
     if not file_path:
         raise ValueError('file_path is required')
@@ -96,7 +97,9 @@ def extract_text_from_file(file_path, progress_callback=None):
             progress_callback('正在读取 Word 合同')
         return extract_text_from_docx(file_path)
     if ext == '.pdf':
-        return extract_text_from_pdf(file_path, progress_callback=progress_callback)
+        return extract_text_from_pdf(
+            file_path, progress_callback=progress_callback, text_is_sufficient=text_is_sufficient,
+        )
     if ext == '.doc':
         raise ValueError('暂不支持旧版 .doc 文件，请另存为 .docx 或 PDF 后再识别')
     raise ValueError(f'暂不支持自动读取 {ext or "无扩展名"} 文件，仅支持 Word .docx 和文本型 PDF')
@@ -153,14 +156,22 @@ def extract_docx_xml_text(file_path):
     return '\n'.join(line for line in lines if line)
 
 
-def extract_text_from_pdf(file_path, progress_callback=None):
+def extract_text_from_pdf(file_path, progress_callback=None, text_is_sufficient=None):
     if progress_callback:
         progress_callback('正在提取 PDF 文本')
     text = extract_text_from_text_pdf(file_path)
+    if text and text_is_sufficient:
+        try:
+            if text_is_sufficient(text):
+                return text
+        except (TypeError, ValueError):
+            pass
     if should_fallback_to_pdf_ocr(text):
         if progress_callback:
             progress_callback('正在 OCR 提取文本')
-        ocr_text = extract_text_from_scanned_pdf(file_path)
+        ocr_text = extract_text_from_scanned_pdf(
+            file_path, progress_callback=progress_callback, text_is_sufficient=text_is_sufficient,
+        )
         if text and ocr_text:
             return merge_pdf_text_sources(text, ocr_text)
         return ocr_text or text
@@ -198,7 +209,48 @@ def extract_text_from_text_pdf(file_path):
     return completed.stdout.strip()
 
 
-def extract_text_from_scanned_pdf(file_path):
+def get_pdf_page_count(file_path):
+    pdfinfo = find_executable('pdfinfo')
+    if not pdfinfo:
+        return 0
+    try:
+        completed = subprocess.run(
+            [pdfinfo, file_path], check=False, capture_output=True, text=True,
+            encoding='utf-8', errors='replace', timeout=30, **hidden_subprocess_options(),
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return 0
+    match = re.search(r'^Pages:\s*(\d+)', completed.stdout, re.MULTILINE)
+    return int(match.group(1)) if match else 0
+
+
+def render_pdf_pages(pdftoppm, file_path, image_prefix, first_page=None, last_page=None):
+    command = [pdftoppm, '-png', '-r', str(SCAN_OCR_DPI)]
+    if first_page is not None:
+        command.extend(['-f', str(first_page), '-l', str(last_page or first_page)])
+    command.extend([file_path, image_prefix])
+    return subprocess.run(
+        command, check=False, capture_output=True, text=True, encoding='utf-8',
+        errors='replace', timeout=120, **hidden_subprocess_options(),
+    )
+
+
+def recognize_image_paths_with_windows_ocr(powershell, image_paths):
+    ocr = subprocess.run(
+        [
+            powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', WINDOWS_OCR_SCRIPT,
+            '-Language', 'zh-Hans-CN', '-ImagePathList', '|'.join(image_paths),
+        ],
+        check=False, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180,
+        **hidden_subprocess_options(),
+    )
+    if ocr.returncode != 0:
+        message = ocr.stderr.strip() or ocr.stdout.strip() or 'Windows OCR 识别失败'
+        raise ValueError(message)
+    return normalize_ocr_text(ocr.stdout.strip())
+
+
+def extract_text_from_scanned_pdf(file_path, progress_callback=None, text_is_sufficient=None):
     if os.name != 'nt':
         raise ValueError('未从 PDF 中提取到文本；当前 OCR 兜底仅支持 Windows 扫描 PDF')
     if not os.path.isfile(WINDOWS_OCR_SCRIPT):
@@ -213,54 +265,46 @@ def extract_text_from_scanned_pdf(file_path):
         raise ValueError('未从 PDF 中提取到文本，且未找到 PowerShell，无法调用 Windows OCR')
 
     with tempfile.TemporaryDirectory(prefix='contract_pdf_ocr_') as temp_dir:
-        image_prefix = os.path.join(temp_dir, 'page')
-        render = subprocess.run(
-            [pdftoppm, '-png', '-r', '200', file_path, image_prefix],
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            timeout=120,
-            **hidden_subprocess_options(),
-        )
-        if render.returncode != 0:
-            message = render.stderr.strip() or render.stdout.strip() or '扫描 PDF 图片渲染失败'
-            raise ValueError(message)
-
-        image_paths = sorted(
-            os.path.join(temp_dir, name)
-            for name in os.listdir(temp_dir)
-            if name.lower().endswith('.png')
-        )
-        if not image_paths:
-            raise ValueError('扫描 PDF 未渲染出可 OCR 的图片页面')
-
-        ocr = subprocess.run(
-            [
-                powershell,
-                '-NoProfile',
-                '-ExecutionPolicy',
-                'Bypass',
-                '-File',
-                WINDOWS_OCR_SCRIPT,
-                '-Language',
-                'zh-Hans-CN',
-                '-ImagePathList',
-                '|'.join(image_paths),
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            timeout=180,
-            **hidden_subprocess_options(),
-        )
-        if ocr.returncode != 0:
-            message = ocr.stderr.strip() or ocr.stdout.strip() or 'Windows OCR 识别失败'
-            raise ValueError(message)
-        text = normalize_ocr_text(ocr.stdout.strip())
+        page_count = get_pdf_page_count(file_path)
+        if not text_is_sufficient or not page_count:
+            image_prefix = os.path.join(temp_dir, 'page')
+            render = render_pdf_pages(pdftoppm, file_path, image_prefix)
+            if render.returncode != 0:
+                message = render.stderr.strip() or render.stdout.strip() or '扫描 PDF 图片渲染失败'
+                raise ValueError(message)
+            image_paths = sorted(
+                os.path.join(temp_dir, name) for name in os.listdir(temp_dir) if name.lower().endswith('.png')
+            )
+            if not image_paths:
+                raise ValueError('扫描 PDF 未渲染出可 OCR 的图片页面')
+            text = recognize_image_paths_with_windows_ocr(powershell, image_paths)
+        else:
+            page_texts = []
+            for page_number in range(1, page_count + 1):
+                if progress_callback:
+                    progress_callback(f'正在 OCR 识别第 {page_number}/{page_count} 页')
+                image_prefix = os.path.join(temp_dir, f'page_{page_number}')
+                render = render_pdf_pages(pdftoppm, file_path, image_prefix, page_number)
+                if render.returncode != 0:
+                    message = render.stderr.strip() or render.stdout.strip() or '扫描 PDF 图片渲染失败'
+                    raise ValueError(message)
+                image_paths = sorted(
+                    os.path.join(temp_dir, name) for name in os.listdir(temp_dir)
+                    if name.startswith(f'page_{page_number}-') and name.lower().endswith('.png')
+                )
+                if not image_paths:
+                    raise ValueError(f'扫描 PDF 第 {page_number} 页未渲染出图片')
+                page_text = recognize_image_paths_with_windows_ocr(powershell, image_paths)
+                if page_text:
+                    page_texts.append(page_text)
+                text = '\n'.join(page_texts)
+                try:
+                    sufficient = bool(text_is_sufficient(text))
+                except (TypeError, ValueError):
+                    sufficient = False
+                if sufficient:
+                    break
+            text = '\n'.join(page_texts)
         if not text:
             raise ValueError('扫描 PDF OCR 未识别到文本，请确认文件清晰度或语言包')
         return text
@@ -636,10 +680,25 @@ def looks_like_contract_title_line(line):
     return any(keyword in line for keyword in title_keywords)
 
 
-def recognize_contract_file(file_path, progress_callback=None, include_source_text=False):
+def has_required_recognition_fields(text, required_fields):
+    recognized = recognize_contract_text(text)
+    return all(recognized.get(field) for field in required_fields)
+
+
+def recognize_contract_file(
+    file_path, progress_callback=None, include_source_text=False, review_fields=None, required_fields=None,
+):
     if progress_callback:
-        progress_callback('正在读取合同文件')
-    text = extract_text_from_file(file_path, progress_callback=progress_callback)
+        progress_callback('正在读取文件')
+    required_fields = tuple(required_fields or (
+        'contract_no', 'contract_name', 'contract_party_a', 'contract_party_b',
+        'sign_date', 'contract_amount_origin',
+    ))
+    text = extract_text_from_file(
+        file_path,
+        progress_callback=progress_callback,
+        text_is_sufficient=lambda candidate: has_required_recognition_fields(candidate, required_fields),
+    )
     if progress_callback:
         progress_callback('正在解析识别字段')
     recognized = recognize_contract_text(text)
@@ -656,7 +715,8 @@ def recognize_contract_file(file_path, progress_callback=None, include_source_te
             recognized['contract_name'] = refined_title
     recognized['_confidence'] = estimate_confidence(recognized)
     recognized = review_contract_recognition(
-        text, recognized, file_path, progress_callback=progress_callback
+        text, recognized, file_path, progress_callback=progress_callback,
+        review_fields=review_fields, required_fields=required_fields,
     )
     recognized['_source_text_length'] = len(text)
     if include_source_text:
@@ -672,7 +732,7 @@ def batch_recognize_contract_files(file_paths, progress_callback=None):
     total = len(file_paths)
     for index, file_path in enumerate(file_paths, start=1):
         if progress_callback:
-            progress_callback(index, total, file_path, '正在读取合同文件')
+            progress_callback(index, total, file_path, '正在读取文件')
         try:
             recognized = recognize_contract_file(
                 file_path,
@@ -688,7 +748,7 @@ def batch_recognize_contract_files(file_paths, progress_callback=None):
             })
         except Exception as exc:
             if progress_callback:
-                progress_callback(index, total, file_path, '识别失败，正在处理下一份合同')
+                progress_callback(index, total, file_path, '识别失败，正在处理下一份文件')
             results.append({
                 'file_path': file_path,
                 'recognized': {},

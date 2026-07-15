@@ -88,18 +88,23 @@ def save_ai_review_settings(settings):
     return saved
 
 
-def should_ai_review(recognized):
-    confidence = float(recognized.get('_confidence') or 0)
-    required_fields = ('contract_name', 'contract_party_a', 'contract_party_b', 'sign_date')
-    if confidence < 0.75 or any(not recognized.get(field) for field in required_fields):
+def should_ai_review(recognized, review_fields=None, required_fields=None):
+    review_fields = tuple(review_fields or REVIEW_FIELDS)
+    required_fields = tuple(required_fields or (
+        'contract_name', 'contract_party_a', 'contract_party_b', 'sign_date',
+    ))
+    if any(not recognized.get(field) for field in required_fields):
         return True
-    values = ' '.join(str(recognized.get(field) or '') for field in REVIEW_FIELDS)
+    recognized_count = sum(bool(recognized.get(field)) for field in review_fields)
+    if review_fields and recognized_count / len(review_fields) < 0.75:
+        return True
+    values = ' '.join(str(recognized.get(field) or '') for field in review_fields)
     return bool(re.search(r'[」讠阝�]|.{121,}', values))
 
 
 def review_contract_recognition(
     text, recognized, file_path='', progress_callback=None,
-    force_review=False, review_fields=None,
+    force_review=False, review_fields=None, required_fields=None,
 ):
     """Return local fields amended by AI only when optional review is configured."""
     settings = load_ai_review_settings()
@@ -110,8 +115,12 @@ def review_contract_recognition(
         reviewed = dict(recognized)
         reviewed['_ai_review_status'] = 'AI复核已启用，但未配置 API Key'
         return reviewed
-    if not force_review and not should_ai_review(recognized):
-        return recognized
+    if not force_review and not should_ai_review(
+        recognized, review_fields=review_fields, required_fields=required_fields,
+    ):
+        reviewed = dict(recognized)
+        reviewed['_ai_review_status'] = '本地识别已满足，无需 AI 复核'
+        return reviewed
 
     if progress_callback:
         progress_callback('当前 AI 正在复核')
@@ -165,7 +174,7 @@ def test_ai_review_connection(settings):
     return str(body.get('model') or settings['model'])
 
 
-def request_chat_completion(prompt, settings):
+def request_chat_completion(prompt, settings, timeout=45):
     payload = json.dumps({
         'model': settings['model'],
         'temperature': 0,
@@ -184,7 +193,7 @@ def request_chat_completion(prompt, settings):
         method='POST',
     )
     try:
-        with urllib.request.urlopen(request, timeout=45) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode('utf-8'))
     except urllib.error.HTTPError as exc:
         details = exc.read().decode('utf-8', errors='replace')[:300]

@@ -103,6 +103,77 @@ class DatabaseInitializationTest(unittest.TestCase):
         finally:
             db.close()
 
+    def test_legacy_settlements_keep_latest_final_and_remove_duplicate_attachment(self):
+        attachment_path = os.path.join(self.temp_dir.name, 'duplicate.pdf')
+        with open(attachment_path, 'wb') as file:
+            file.write(b'duplicate attachment')
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.executescript('''
+                CREATE TABLE project_period (
+                    project_period_id INTEGER PRIMARY KEY,
+                    project_name TEXT NOT NULL,
+                    period_name TEXT,
+                    project_period_code TEXT NOT NULL
+                );
+                CREATE TABLE contract_master (
+                    contract_id INTEGER PRIMARY KEY,
+                    project_period_id INTEGER NOT NULL,
+                    contract_no TEXT NOT NULL,
+                    contract_name TEXT NOT NULL,
+                    is_cross_period INTEGER DEFAULT 0,
+                    settlement_required INTEGER,
+                    settlement_amount DECIMAL(18,2) DEFAULT 0,
+                    settlement_status INTEGER DEFAULT 0,
+                    updated_at DATETIME
+                );
+                CREATE TABLE contract_settlement (
+                    settlement_id INTEGER PRIMARY KEY,
+                    contract_id INTEGER NOT NULL,
+                    project_period_id INTEGER NOT NULL,
+                    settlement_amount DECIMAL(18,2),
+                    updated_at DATETIME,
+                    created_at DATETIME
+                );
+                CREATE TABLE attachment (
+                    attachment_id INTEGER PRIMARY KEY,
+                    file_path TEXT,
+                    file_name TEXT,
+                    related_table TEXT,
+                    related_id TEXT
+                );
+                INSERT INTO project_period VALUES (1, '测试项目', '一期', 'TEST-01');
+                INSERT INTO contract_master VALUES (1, 1, 'HT-001', '历史合同', 0, 1, 0, 0, NULL);
+                INSERT INTO contract_settlement VALUES (1, 1, 1, 100, '2026-01-01', '2026-01-01');
+                INSERT INTO contract_settlement VALUES (2, 1, 1, 200, '2026-02-01', '2026-02-01');
+            ''')
+            conn.execute(
+                '''INSERT INTO attachment
+                   (attachment_id, file_path, file_name, related_table, related_id)
+                   VALUES (?, ?, ?, ?, ?)''',
+                (1, attachment_path, 'duplicate.pdf', 'contract_settlement', '1'),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        db = DatabaseManager(self.db_path)
+        try:
+            conn = db.connect()
+            rows = conn.execute(
+                'SELECT settlement_id, settlement_type FROM contract_settlement ORDER BY settlement_id'
+            ).fetchall()
+            self.assertEqual([(row[0], row[1]) for row in rows], [(2, 2)])
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM attachment').fetchone()[0], 0)
+            self.assertFalse(os.path.exists(attachment_path))
+            master = conn.execute(
+                'SELECT settlement_amount, settlement_status FROM contract_master WHERE contract_id = 1'
+            ).fetchone()
+            self.assertEqual(float(master[0]), 200)
+            self.assertEqual(master[1], 2)
+        finally:
+            db.close()
+
     def test_legacy_dict_key_unique_table_is_migrated(self):
         conn = sqlite3.connect(self.db_path)
         try:

@@ -182,10 +182,11 @@ CREATE TABLE IF NOT EXISTS contract_change (
     project_period_id INTEGER NOT NULL,
     change_no       TEXT,
     change_name     TEXT,
+    change_type     INTEGER NOT NULL DEFAULT 1,  -- 1=设计变更, 2=工程签证
     change_content  TEXT,
     change_amount   DECIMAL(18,2),  -- 正数=增, 负数=减
     sign_date       DATE,
-    approval_status INTEGER DEFAULT 0,  -- 0=待审批, 1=审批中, 2=已通过, 3=已驳回
+    approval_status INTEGER DEFAULT 0,  -- 生效状态：0=预估待生效, 2=已生效
     file_id         TEXT,
     remark          TEXT,
     created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -208,6 +209,7 @@ CREATE TABLE IF NOT EXISTS contract_settlement (
     settlement_amount   DECIMAL(18,2),
     settlement_date     DATE,
     settlement_status   INTEGER DEFAULT 0,  -- 0=未结算, 1=结算中, 2=已结算, 3=无需结算
+    settlement_type     INTEGER NOT NULL DEFAULT 2,  -- 1=阶段结算, 2=最终结算
     settlement_basis    TEXT,
     file_id             TEXT,
     remark              TEXT,
@@ -218,6 +220,8 @@ CREATE TABLE IF NOT EXISTS contract_settlement (
 );
 
 CREATE INDEX IF NOT EXISTS idx_settlement_contract ON contract_settlement(contract_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_settlement_one_final_contract
+    ON contract_settlement(contract_id) WHERE settlement_type = 2;
 
 -- ============================================================
 -- 9. 产值付款台账 (双口径)

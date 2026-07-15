@@ -3,8 +3,8 @@
 # ============================================================
 
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
-from src.utils.export_utils import export_treeview_to_csv
+from tkinter import ttk
+from src.models.db_manager import db
 from src.views.project_period_view import ProjectPeriodView
 from src.views.dashboard_view import DashboardView
 from src.views.contract_master_view import ContractMasterView
@@ -14,11 +14,27 @@ from src.views.contract_change_view import ContractChangeView
 from src.views.contract_settlement_view import ContractSettlementView
 from src.views.contract_payment_view import ContractPaymentView
 from src.views.export_center_view import ExportCenterView
-from src.views.search_view import SearchResultWindow
-from src.views.ui_theme import apply_action_button_hierarchy, apply_app_style
+from src.views.live_search import highlight_treeview_matches
+from src.views.project_period_suggestions import find_project_period_suggestions
+from src.views.ui_theme import COLORS, apply_action_button_hierarchy, apply_app_style
 
 
 class MainWindow:
+    SEARCH_PLACEHOLDERS = {
+        'dashboard': '请输入项目名称或分期名称',
+        'export_center': '请输入项目名称或分期名称',
+        'default': '请输入关键词',
+    }
+    SEARCH_TREE_ATTRIBUTES = {
+        'project_period': ('tree',),
+        'contract': ('tree',),
+        'cross': ('master_tree',),
+        'supplement': ('tree',),
+        'change': ('tree',),
+        'settlement': ('tree',),
+        'payment': ('tree',),
+    }
+
     def __init__(self, root):
         self.root = root
         self.root.title('综合台账管理系统')
@@ -40,10 +56,10 @@ class MainWindow:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
 
-        # 顶部工具栏：品牌、搜索和全局导出操作保持在同一视觉层级。
+        # 顶部工具栏：品牌和上下文搜索保持在同一视觉层级。
         self.toolbar = ttk.Frame(self.root, style='Toolbar.TFrame', padding=(18, 11))
         self.toolbar.grid(row=0, column=0, sticky='ew')
-        self.toolbar.columnconfigure(1, weight=1)
+        self.toolbar.columnconfigure(2, weight=1)
 
         brand = ttk.Frame(self.toolbar, style='Toolbar.TFrame')
         brand.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, 24))
@@ -51,12 +67,25 @@ class MainWindow:
         ttk.Label(brand, text='合同数据集中管理 · 过程记录可追溯', style='AppSubtitle.TLabel').pack(anchor='w', pady=(2, 0))
 
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(self.toolbar, textvariable=self.search_var, width=32)
-        self.search_entry.grid(row=0, column=1, rowspan=2, sticky='ew', padx=(0, 6))
+        self._search_placeholder_active = False
+        self._search_after_id = None
+        self._suggestion_popup = None
+        self._suggestions = []
+        self.project_period_rows = db.get_project_periods(include_virtual=True)
+        ttk.Button(self.toolbar, text='全局搜索', command=self.on_search, style='Primary.TButton').grid(
+            row=0, column=1, rowspan=2, sticky='w', padx=(0, 6)
+        )
+        self.search_entry = ttk.Entry(self.toolbar, textvariable=self.search_var, width=32, style='SearchPlaceholder.TEntry')
+        self.search_entry.grid(row=0, column=2, rowspan=2, sticky='ew', padx=(0, 6))
         self.search_entry.bind('<Return>', self.on_search)
-        ttk.Button(self.toolbar, text='搜索', command=self.on_search, style='Primary.TButton').grid(row=0, column=2, rowspan=2, sticky='w', padx=(0, 12))
-        ttk.Button(self.toolbar, text='导出合同', command=self.on_export_contracts).grid(row=0, column=3, rowspan=2, sticky='w', padx=(0, 6))
-        ttk.Button(self.toolbar, text='导出当前', command=self.on_export_current_view).grid(row=0, column=4, rowspan=2, sticky='w')
+        self.search_entry.bind('<FocusIn>', self._on_search_focus_in)
+        self.search_entry.bind('<FocusOut>', self._on_search_focus_out)
+        self.search_status_var = tk.StringVar()
+        ttk.Label(self.toolbar, textvariable=self.search_status_var, style='Toolbar.TLabel').grid(
+            row=0, column=3, rowspan=2, sticky='w', padx=(6, 0)
+        )
+        self.search_var.trace_add('write', self._on_search_text_changed)
+        self._set_search_placeholder(self.SEARCH_PLACEHOLDERS['dashboard'])
 
         # 主体
         self.main_frame = ttk.Frame(self.root, padding=(14, 14, 14, 12))
@@ -164,12 +193,13 @@ class MainWindow:
             'change': ('变更签证', '记录合同变更、签证内容和增减金额。'),
             'settlement': ('结算台账', '管理已生效的结算资料和结算金额。'),
             'payment': ('产值付款', '登记已完成的付款与确认产值数据。'),
-            'export_center': ('导出中心', '选择合同汇总字段和筛选口径，预览确认后导出 CSV。'),
+            'export_center': ('导出中心', '选择合同汇总字段和筛选口径，预览确认后导出 Excel。'),
         }
         title, hint = page_meta.get(view_key, ('业务模块', ''))
         self.content_title_var.set(title)
         self.content_hint_var.set(hint)
 
+        self._hide_suggestions()
         self.current_view_instance = None
         if view_key == 'dashboard':
             self.current_view_instance = DashboardView(self.content_body)
@@ -198,6 +228,8 @@ class MainWindow:
         for key, button in self.nav_buttons.items():
             button.configure(style='Active.Nav.TButton' if key == view_key else 'Nav.TButton')
         apply_action_button_hierarchy(self.content_body)
+        self._update_search_placeholder()
+        self._apply_context_search()
         self.content_canvas.xview_moveto(0)
         self.content_canvas.yview_moveto(0)
         self.root.after_idle(self._sync_content_size)
@@ -290,53 +322,119 @@ class MainWindow:
         self.content_canvas.xview_scroll(units * 3, 'units')
         return 'break'
 
-    def on_search(self, *args):
-        keyword = self.search_var.get().strip()
-        if keyword:
-            SearchResultWindow(self.root, keyword)
+    def _on_search_focus_in(self, _event=None):
+        if self._search_placeholder_active:
+            self._search_placeholder_active = False
+            self.search_var.set('')
+            self.search_entry.configure(style='Search.TEntry')
 
-    def on_export_contracts(self):
-        self.switch_view('export_center')
+    def _on_search_focus_out(self, _event=None):
+        self.root.after(120, self._hide_suggestions)
+        if not self.search_var.get().strip():
+            self._update_search_placeholder()
 
-    def on_export_current_view(self):
-        tree = self._find_first_treeview(self.current_view_instance)
-        if tree is None:
-            messagebox.showwarning('提示', '当前页面没有可导出的列表')
+    def _set_search_placeholder(self, text):
+        self._search_placeholder_active = True
+        self.search_var.set(text)
+        self.search_entry.configure(style='SearchPlaceholder.TEntry')
+
+    def _update_search_placeholder(self):
+        placeholder = self.SEARCH_PLACEHOLDERS.get(self.current_view, self.SEARCH_PLACEHOLDERS['default'])
+        if self._search_placeholder_active or not self.search_var.get().strip():
+            self._set_search_placeholder(placeholder)
+
+    def _search_keyword(self):
+        return '' if self._search_placeholder_active else self.search_var.get().strip()
+
+    def _on_search_text_changed(self, *_args):
+        if self._search_placeholder_active:
             return
-        path = filedialog.asksaveasfilename(
-            title='导出当前列表',
-            defaultextension='.csv',
-            filetypes=[('CSV 文件', '*.csv'), ('所有文件', '*.*')],
-            initialfile=f'{self.current_view or "current"}_list.csv',
-        )
-        if not path:
-            return
-        try:
-            count = export_treeview_to_csv(path, tree)
-        except Exception as exc:
-            messagebox.showerror('错误', f'导出失败: {exc}')
-            return
-        messagebox.showinfo('完成', f'已导出 {count} 条当前列表记录')
+        self._refresh_suggestions()
+        if self._search_after_id is not None:
+            self.root.after_cancel(self._search_after_id)
+        self._search_after_id = self.root.after(120, self._apply_context_search)
 
-    def _find_first_treeview(self, view):
-        if view is not None:
-            for value in vars(view).values():
-                if isinstance(value, ttk.Treeview):
-                    return value
-        for child in self.content_body.winfo_children():
-            tree = self._find_treeview_widget(child)
-            if tree is not None:
-                return tree
-        return None
+    def on_search(self, *_args):
+        if self._search_after_id is not None:
+            self.root.after_cancel(self._search_after_id)
+            self._search_after_id = None
+        self._apply_context_search()
 
-    def _find_treeview_widget(self, widget):
-        if isinstance(widget, ttk.Treeview):
-            return widget
-        for child in widget.winfo_children():
-            found = self._find_treeview_widget(child)
-            if found is not None:
-                return found
-        return None
+    def _apply_context_search(self):
+        self._search_after_id = None
+        if self.current_view_instance is None:
+            return
+        keyword = self._search_keyword()
+        if self.current_view == 'dashboard':
+            self.current_view_instance.set_global_search_keyword(keyword)
+            self.search_status_var.set('')
+            return
+        if self.current_view == 'export_center':
+            self.current_view_instance.set_global_search_keyword(keyword)
+            self.search_status_var.set('')
+            return
+
+        matched_count = 0
+        for attribute in self.SEARCH_TREE_ATTRIBUTES.get(self.current_view, ()):
+            tree = getattr(self.current_view_instance, attribute, None)
+            if isinstance(tree, ttk.Treeview):
+                matched_count += len(highlight_treeview_matches(tree, keyword))
+        self.search_status_var.set(f'高亮 {matched_count} 条' if keyword else '')
+
+    def _refresh_suggestions(self):
+        if self.current_view not in ('dashboard', 'export_center'):
+            self._hide_suggestions()
+            return
+        self._suggestions = find_project_period_suggestions(self.project_period_rows, self._search_keyword())
+        if not self._suggestions:
+            self._hide_suggestions()
+            return
+        self._show_suggestions()
+
+    def _show_suggestions(self):
+        suggestions = list(self._suggestions)
+        self._hide_suggestions()
+        self._suggestions = suggestions
+        popup = tk.Toplevel(self.root)
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(self.root)
+        frame = ttk.Frame(popup, relief=tk.SOLID, borderwidth=1, padding=2)
+        frame.pack(fill=tk.BOTH, expand=True)
+        listbox = tk.Listbox(frame, activestyle='none', height=min(len(self._suggestions), 8), exportselection=False)
+        listbox.pack(fill=tk.BOTH, expand=True)
+        for suggestion in self._suggestions:
+            listbox.insert(tk.END, suggestion['label'])
+        listbox.bind('<ButtonRelease-1>', self._select_suggestion)
+        listbox.bind('<Return>', self._select_suggestion)
+        listbox.bind('<Escape>', lambda _event: self._hide_suggestions())
+        self.search_entry.update_idletasks()
+        popup.geometry(f'{max(self.search_entry.winfo_width(), 320)}x{min(len(self._suggestions), 8) * 25 + 6}+'
+                       f'{self.search_entry.winfo_rootx()}+{self.search_entry.winfo_rooty() + self.search_entry.winfo_height() + 2}')
+        popup.deiconify()
+        self._suggestion_popup = (popup, listbox)
+
+    def _hide_suggestions(self):
+        if self._suggestion_popup is not None:
+            popup, _listbox = self._suggestion_popup
+            if popup.winfo_exists():
+                popup.destroy()
+        self._suggestion_popup = None
+        self._suggestions = []
+
+    def _select_suggestion(self, _event=None):
+        if self._suggestion_popup is None:
+            return 'break'
+        _popup, listbox = self._suggestion_popup
+        selected = listbox.curselection()
+        if not selected:
+            return 'break'
+        suggestion = self._suggestions[selected[0]]
+        self._hide_suggestions()
+        self.search_var.set(suggestion['keyword'])
+        self.on_search()
+        self.search_entry.focus_set()
+        return 'break'
 
     def run(self):
         self.root.mainloop()

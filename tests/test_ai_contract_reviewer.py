@@ -25,6 +25,17 @@ class AiContractReviewerTest(unittest.TestCase):
             'sign_date': '2026-07-11',
         }))
 
+    def test_supplement_fields_do_not_require_contract_parties_for_ai_review(self):
+        recognized = {
+            'contract_no': 'BC-001', 'contract_name': '补充协议',
+            'contract_amount_origin': '1000', 'sign_date': '2026-07-14', 'start_date': '2026-07-15',
+        }
+        self.assertFalse(should_ai_review(
+            recognized,
+            review_fields=('contract_no', 'contract_name', 'contract_amount_origin', 'sign_date', 'start_date'),
+            required_fields=('contract_no', 'contract_name', 'contract_amount_origin', 'sign_date'),
+        ))
+
     def test_parse_review_response_accepts_json_fence(self):
         result = parse_review_response('```json\n{"contract_name": "测试合同"}\n```')
         self.assertEqual(result['contract_name'], '测试合同')

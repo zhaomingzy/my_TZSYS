@@ -10,15 +10,19 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from src.models.db_manager import DatabaseManager
+from src.views.contract_selector import filter_contract_options
 from src.views.contract_supplement_view import (
     delete_contract_supplement,
     get_contract_supplement_detail,
     get_contract_supplements,
+    get_contract_options,
     list_row_values,
     parse_contract_id,
     parse_supplement_amount,
+    recognized_supplement_field_values,
     save_contract_supplement,
     sort_supplement_rows,
+    sync_supplement_primary_attachment,
     validate_date_text,
 )
 
@@ -71,6 +75,14 @@ class ContractSupplementDbTest(unittest.TestCase):
         )
         return rows[0] if rows else None
 
+    def test_contract_options_support_shared_live_search_fields(self):
+        options = get_contract_options(self.db)
+        for keyword in ('HT-SUP-001', 'Supplement Source Contract', 'Project Alpha', 'ALPHA-P1'):
+            self.assertEqual(
+                [option['id'] for option in filter_contract_options(options, keyword)],
+                [self.contract_id],
+            )
+
     def test_contract_supplement_insert_update_delete(self):
         supplement_id = save_contract_supplement(
             self.db,
@@ -118,7 +130,7 @@ class ContractSupplementDbTest(unittest.TestCase):
         self.assertEqual(updated['supplement_type'], 9)
         self.assertEqual(float(updated['supplement_amount']), 99)
         self.assertEqual(updated['affects_origin_amount'], 0)
-        self.assertEqual(updated['status'], 1)
+        self.assertEqual(updated['status'], 0)
         self.assertEqual(updated['file_id'], '13')
 
         rows = get_contract_supplements(self.db)
@@ -237,6 +249,33 @@ class ContractSupplementDbTest(unittest.TestCase):
 
         self.assertEqual(self.get_supplement(supplement_id)['file_id'], 'old-file')
 
+    def test_primary_attachment_sync_uses_newest_remaining_attachment(self):
+        supplement_id = save_contract_supplement(
+            self.db, {'contract_id': self.contract_id, 'supplement_amount': 1}
+        )
+        older_attachment_id = self.db.execute_write(
+            '''INSERT INTO attachment
+               (file_path, file_name, file_type, file_size, related_table, related_id)
+               VALUES (?, ?, ?, ?, ?, ?)''',
+            ('older.pdf', 'older.pdf', 'PDF', 10, 'contract_supplement', supplement_id),
+        )
+        newer_attachment_id = self.db.execute_write(
+            '''INSERT INTO attachment
+               (file_path, file_name, file_type, file_size, related_table, related_id)
+               VALUES (?, ?, ?, ?, ?, ?)''',
+            ('newer.pdf', 'newer.pdf', 'PDF', 20, 'contract_supplement', supplement_id),
+        )
+
+        self.assertEqual(
+            sync_supplement_primary_attachment(self.db, supplement_id), str(newer_attachment_id)
+        )
+        self.db.execute_write('DELETE FROM attachment WHERE attachment_id = ?', (newer_attachment_id,))
+        self.assertEqual(
+            sync_supplement_primary_attachment(self.db, supplement_id), str(older_attachment_id)
+        )
+        self.db.execute_write('DELETE FROM attachment WHERE attachment_id = ?', (older_attachment_id,))
+        self.assertIsNone(sync_supplement_primary_attachment(self.db, supplement_id))
+
     def test_sort_supplement_rows_uses_numeric_date_and_text_rules(self):
         first_id = save_contract_supplement(
             self.db,
@@ -268,6 +307,28 @@ class ContractSupplementDbTest(unittest.TestCase):
 
 
 class ContractSupplementLogicTest(unittest.TestCase):
+    def test_recognized_fields_map_to_supplement_source_fields(self):
+        values = recognized_supplement_field_values(
+            {
+                'contract_no': 'BC-OCR-001',
+                'contract_name': 'OCR Supplement',
+                'contract_amount_origin': 88.5,
+                'sign_date': '2026-07-10',
+                'start_date': '2026-07-11',
+            }
+        )
+        self.assertEqual(values['补充编号'], 'BC-OCR-001')
+        self.assertEqual(values['补充名称'], 'OCR Supplement')
+        self.assertEqual(values['补充金额'], '88.5')
+        self.assertEqual(values['签订日期'], '2026-07-10')
+        self.assertEqual(values['生效日期'], '2026-07-11')
+
+    def test_empty_recognized_values_do_not_overwrite_source_fields(self):
+        values = recognized_supplement_field_values(
+            {'contract_no': '', 'contract_name': None, 'start_date': ''}
+        )
+        self.assertEqual(values, {})
+
     def test_contract_id_parser(self):
         self.assertEqual(parse_contract_id('HT-001 - Contract / Project (ID:12)'), 12)
         self.assertIsNone(parse_contract_id(''))

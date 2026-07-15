@@ -31,7 +31,8 @@ from src.services.contract_deletion_service import (
     get_contract_dependency_summary,
 )
 from src.views.date_picker import DatePickerEntry
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
+from src.views.ui_theme import TickCheckbutton, add_horizontal_scrollbar, autofit_treeview_columns
 
 
 PERFORMANCE_STATUS = {'履行中': 0, '履约结束': 1, '违约结束': 2, '已终止': 3}
@@ -418,10 +419,11 @@ def sort_contract_rows(rows, column, descending=False):
     return sorted(rows, key=sort_key, reverse=descending)
 
 
-def summarize_recognition(recognized):
+def summarize_recognition(recognized, field_to_label=None):
+    field_to_label = field_to_label or RECOGNIZED_FIELD_TO_LABEL
     recognized_labels = []
     missing_labels = []
-    for field, label in RECOGNIZED_FIELD_TO_LABEL.items():
+    for field, label in field_to_label.items():
         value = recognized.get(field)
         if value not in (None, ''):
             recognized_labels.append((label, str(value)))
@@ -430,8 +432,8 @@ def summarize_recognition(recognized):
     return recognized_labels, missing_labels
 
 
-def build_recognition_message(recognized):
-    recognized_labels, missing_labels = summarize_recognition(recognized)
+def build_recognition_message(recognized, field_to_label=None):
+    recognized_labels, missing_labels = summarize_recognition(recognized, field_to_label)
     lines = ['已识别字段：']
     if recognized_labels:
         for label, value in recognized_labels:
@@ -449,7 +451,7 @@ def build_recognition_message(recognized):
 
 
 class TextReportDialog:
-    def __init__(self, parent, title, recognized):
+    def __init__(self, parent, title, recognized, field_to_label=None):
         self.window = tk.Toplevel(parent)
         self.window.title(title)
         self.window.transient(parent.winfo_toplevel())
@@ -459,7 +461,7 @@ class TextReportDialog:
         frame = ttk.Frame(self.window, padding=12)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        recognized_labels, missing_labels = summarize_recognition(recognized)
+        recognized_labels, missing_labels = summarize_recognition(recognized, field_to_label)
         ai_status = recognized.get('_ai_review_status')
         if ai_status:
             ttk.Label(frame, text=f'AI复核：{ai_status}').pack(anchor=tk.W, pady=(0, 8))
@@ -505,7 +507,7 @@ class RecognitionProgressDialog:
     def __init__(self, parent):
         self.started_at = time.monotonic()
         self.window = tk.Toplevel(parent)
-        self.window.title('正在识别合同')
+        self.window.title('正在识别……')
         self.window.transient(parent.winfo_toplevel())
         self.window.resizable(False, False)
         self.window.protocol('WM_DELETE_WINDOW', lambda: None)
@@ -513,7 +515,7 @@ class RecognitionProgressDialog:
 
         frame = ttk.Frame(self.window, padding=16)
         frame.pack(fill=tk.BOTH, expand=True)
-        self.status_var = tk.StringVar(value='正在读取合同文件')
+        self.status_var = tk.StringVar(value='正在识别……')
         self.elapsed_var = tk.StringVar(value='已耗时 0 秒')
         ttk.Label(frame, textvariable=self.status_var, font=('Microsoft YaHei', 11, 'bold')).pack(anchor=tk.W)
         self.progress = ttk.Progressbar(frame, mode='indeterminate', length=320)
@@ -557,7 +559,7 @@ class AiReviewSettingsDialog:
 
         frame = ttk.Frame(self.window, padding=12)
         frame.pack(fill=tk.BOTH, expand=True)
-        ttk.Checkbutton(frame, text='启用 AI 复核', variable=self.enabled_var).grid(
+        TickCheckbutton(frame, text='启用 AI 复核', variable=self.enabled_var).grid(
             row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 8)
         )
         ttk.Label(frame, text='服务商:').grid(row=1, column=0, sticky=tk.E, padx=(0, 6), pady=4)
@@ -1159,7 +1161,7 @@ class BatchContractImportDialog:
             return
         self.import_button.configure(state=tk.DISABLED)
         progress_dialog = RecognitionProgressDialog(self.window)
-        progress_dialog.set_status(f'准备识别 1/{len(file_paths)} 份合同')
+        progress_dialog.set_status(f'准备识别 1/{len(file_paths)} 份文件')
         result_queue = queue.Queue()
 
         def recognize_worker():
@@ -1236,6 +1238,19 @@ class ContractMasterView:
         ttk.Button(actions, text='刷新', command=self.refresh).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='批量识别导入', command=self.open_batch_import).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='AI复核设置', command=self.open_ai_review_settings).pack(side=tk.LEFT, padx=4)
+        self.ledger_tools = LedgerToolController(
+            self, actions, '合同台账', 'contract_id', self.checked_contract_ids, '签约日期', 'sign_date',
+            (
+                ExportColumn('contract_no', '合同编号'), ExportColumn('contract_name', '合同名称'),
+                ExportColumn('contract_party_b', '乙方单位'), ExportColumn('project_name', '项目名称'),
+                ExportColumn('period_name', '分期名称'), ExportColumn('sign_date', '签约日期', 'date'),
+                ExportColumn('contract_amount_origin', '原始金额', 'number'),
+                ExportColumn('contract_amount_dynamic', '动态金额', 'number'),
+                ExportColumn('performance_status', '履约状态'), ExportColumn('created_at', '创建时间'),
+                ExportColumn('updated_at', '更新时间'),
+            ),
+            lambda row: f'{row.get("contract_name")}_{row.get("contract_no")}', 'contract_master', db,
+        )
 
         list_frame = ttk.LabelFrame(main, text='合同清单', padding=5)
         list_frame.pack(fill=tk.BOTH, expand=True)
@@ -1438,6 +1453,8 @@ class ContractMasterView:
             self.tree.delete(item)
         rows = db.execute_query(
             '''SELECT c.contract_id, c.contract_no, c.contract_name, c.contract_party_b,
+                      COALESCE(p.project_name, '') AS project_name,
+                      COALESCE(p.period_name, '') AS period_name,
                       COALESCE(p.project_name, '') || CASE WHEN COALESCE(p.period_name, '') = '' THEN '' ELSE ' / ' || p.period_name END AS project_period,
                       c.sign_date, c.contract_amount_origin, c.contract_amount_dynamic,
                       CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束'
@@ -1447,8 +1464,8 @@ class ContractMasterView:
                LEFT JOIN project_period p ON p.project_period_id = c.project_period_id
                ORDER BY c.contract_id DESC'''
         )
+        rows = self.ledger_tools.prepare_rows(rows)
         rows = sort_contract_rows(rows, self.sort_column, self.sort_descending)
-        self.checked_contract_ids.intersection_update({row['contract_id'] for row in rows})
         for column, header in zip(self.columns, self.headers):
             suffix = ''
             if column == self.sort_column:
@@ -1564,6 +1581,7 @@ class ContractMasterView:
         else:
             self.checked_contract_ids.add(contract_id)
         self.tree.set(item_id, 'selected', '☑' if contract_id in self.checked_contract_ids else '☐')
+        self.ledger_tools.sync_selection_button()
         return 'break'
 
     def on_attachment_checkbox_click(self, event):
@@ -1812,14 +1830,14 @@ class ContractMasterView:
         if not selected_ids:
             messagebox.showwarning('提示', '请先选择一条合同记录')
             return
+        if not confirm_batch_delete(self.parent, '合同台账', len(selected_ids)):
+            return
 
         summary = get_contract_dependency_summary(db, selected_ids)
         if summary['has_dependencies']:
             dialog = DangerousContractDeleteDialog(self.parent, len(selected_ids), summary)
             if not dialog.confirmed:
                 return
-        elif not messagebox.askyesno('确认删除', f'确定删除所选的 {len(selected_ids)} 条合同主档？'):
-            return
 
         try:
             result = cascade_delete_contracts(db, selected_ids)

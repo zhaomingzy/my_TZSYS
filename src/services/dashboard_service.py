@@ -21,6 +21,7 @@ def get_dashboard_data(
     project_period_id=None,
     project_name=None,
     period_name=None,
+    project_period_keyword=None,
     performance_status=None,
     settlement_status=None,
     statistics_scope='project_period',
@@ -37,10 +38,18 @@ def get_dashboard_data(
         performance_status=performance_status,
         settlement_status=settlement_status,
     )
+    keyword = str(project_period_keyword or '').strip().casefold()
+    if keyword:
+        rows = [
+            row for row in rows
+            if keyword in str(row.get('project_name') or '').casefold()
+            or keyword in str(row.get('period_name') or '').casefold()
+        ]
 
     amount_keys = (
         'contract_amount_origin',
         'contract_amount_dynamic',
+        'change_amount',
         'settlement_amount',
         'output_amount_confirmed',
         'paid_amount',
@@ -98,6 +107,12 @@ def get_dashboard_data(
             for value, label in SETTLEMENT_STATUS_LABELS.items()
         ],
         'progress': progress,
+        'amount_comparison': [
+            {'key': 'contract_amount_origin', 'label': '原始合同额', 'amount': metrics['contract_amount_origin']},
+            {'key': 'contract_amount_dynamic', 'label': '动态合同额', 'amount': metrics['contract_amount_dynamic']},
+            {'key': 'output_amount_confirmed', 'label': '确认产值', 'amount': metrics['output_amount_confirmed']},
+            {'key': 'paid_amount', 'label': '已付款金额', 'amount': metrics['paid_amount']},
+        ],
         'contracts': contracts,
     }
 

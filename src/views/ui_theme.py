@@ -1,5 +1,6 @@
 """Shared ttk presentation helpers for the ledger desktop application."""
 
+import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
@@ -25,6 +26,33 @@ COLORS = {
 
 FONT = ('Segoe UI', 10)
 FONT_BOLD = ('Segoe UI Semibold', 10)
+
+
+class TickCheckbutton(tk.Frame):
+    """Theme-safe checkbox with an explicit check mark instead of ttk's x glyph."""
+
+    def __init__(self, parent, text='', variable=None, **kwargs):
+        super().__init__(parent, background=COLORS['surface'], **kwargs)
+        self.variable = variable or tk.BooleanVar()
+        self.mark = tk.Canvas(self, width=18, height=18, background=COLORS['surface'], highlightthickness=0, cursor='hand2')
+        self.mark.pack(side=tk.LEFT, padx=(0, 6))
+        self.label = tk.Label(self, text=text, background=COLORS['surface'], foreground=COLORS['text'], font=FONT, anchor='w', cursor='hand2')
+        self.label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.mark.bind('<Button-1>', self._toggle)
+        self.label.bind('<Button-1>', self._toggle)
+        self.variable.trace_add('write', lambda *_args: self._draw())
+        self._draw()
+
+    def _toggle(self, _event=None):
+        self.variable.set(not self.variable.get())
+
+    def _draw(self):
+        self.mark.delete('all')
+        if self.variable.get():
+            self.mark.create_rectangle(2, 2, 16, 16, fill=COLORS['primary'], outline=COLORS['primary'])
+            self.mark.create_line(5, 9, 8, 13, 14, 6, fill='white', width=2, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        else:
+            self.mark.create_rectangle(2, 2, 16, 16, fill=COLORS['surface'], outline=COLORS['border'])
 
 
 def apply_app_style(root):
@@ -58,6 +86,8 @@ def apply_app_style(root):
     style.configure('TLabelframe.Label', background=COLORS['surface'], foreground=COLORS['primary'], font=FONT_BOLD)
 
     style.configure('TEntry', fieldbackground=COLORS['field'], bordercolor=COLORS['field'], padding=(9, 6))
+    style.configure('Search.TEntry', foreground=COLORS['text'])
+    style.configure('SearchPlaceholder.TEntry', foreground='#8E8E93')
     # Explicit foreground mappings are required by the ``clam`` theme: without
     # them a readonly Combobox can inherit the white foreground used by a
     # previously focused control, making the selected filter value invisible.

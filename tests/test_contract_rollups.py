@@ -100,20 +100,20 @@ class ContractRollupTest(unittest.TestCase):
         self.db.execute_write(
             '''
             INSERT INTO contract_settlement (
-                contract_id, project_period_id, settlement_amount
+                contract_id, project_period_id, settlement_amount, settlement_type
             )
-            VALUES (?, ?, ?)
+            VALUES (?, ?, ?, ?)
             ''',
-            (self.contract_id, self.period_id, 400),
+            (self.contract_id, self.period_id, 400, 1),
         )
         self.db.execute_write(
             '''
             INSERT INTO contract_settlement (
-                contract_id, project_period_id, settlement_amount
+                contract_id, project_period_id, settlement_amount, settlement_type
             )
-            VALUES (?, ?, ?)
+            VALUES (?, ?, ?, ?)
             ''',
-            (self.contract_id, self.period_id, 50),
+            (self.contract_id, self.period_id, 50, 1),
         )
         self.db.execute_write(
             '''
@@ -287,6 +287,117 @@ class ContractRollupTest(unittest.TestCase):
 
         self.assertEqual(len(preview['rows']), 1)
         self.assertEqual(preview['rows'][0]['contract_no'], 'HT-ROLL-001')
+
+    def test_contract_export_preview_filters_parties_and_settlement_required(self):
+        other_period_id = self.db.execute_write(
+            '''
+            INSERT INTO project_period (project_name, period_name, project_period_code)
+            VALUES (?, ?, ?)
+            ''',
+            ('Rollup Project', 'Phase B', 'RP-B'),
+        )
+        self.db.execute_write(
+            '''
+            UPDATE contract_master
+            SET contract_party_a = ?, contract_party_b = ?, settlement_required = ?
+            WHERE contract_id = ?
+            ''',
+            ('甲方集团', '乙方建设', 1, self.contract_id),
+        )
+        self.db.execute_write(
+            '''
+            INSERT INTO contract_master (
+                project_period_id, contract_no, contract_name, contract_amount_origin,
+                contract_party_a, contract_party_b, settlement_required
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''',
+            (other_period_id, 'HT-PARTY-002', '无需结算合同', 2000, '甲方集团', '乙方建设', 0),
+        )
+        self.db.execute_write(
+            '''
+            INSERT INTO contract_master (
+                project_period_id, contract_no, contract_name, contract_amount_origin,
+                contract_party_a, contract_party_b, settlement_required
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''',
+            (other_period_id, 'HT-PARTY-003', '未选择结算合同', 3000, '甲方集团', '其他单位', None),
+        )
+
+        contract_preview = self.db.build_contract_export_preview(
+            ['contract_no', 'settlement_required_label'],
+            {
+                'statistics_scope': 'contract',
+                'party_a_keyword': '甲方',
+                'party_b_keyword': '乙方',
+                'settlement_required': '0',
+            },
+        )
+        self.assertEqual([row['contract_no'] for row in contract_preview['rows']], ['HT-PARTY-002'])
+        self.assertEqual(contract_preview['rows'][0]['settlement_required_label'], '否')
+
+        period_preview = self.db.build_contract_export_preview(
+            ['contract_no', 'settlement_required_label'],
+            {
+                'statistics_scope': 'project_period',
+                'project_period_id': other_period_id,
+                'party_a_keyword': '甲方',
+                'settlement_required': 'unset',
+            },
+        )
+        self.assertEqual([row['contract_no'] for row in period_preview['rows']], ['HT-PARTY-003'])
+        self.assertEqual(period_preview['rows'][0]['settlement_required_label'], '')
+
+    def test_export_statistics_scope_uses_cross_contract_owner_project(self):
+        owner_virtual_period = self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, is_virtual_cross_period)
+               VALUES (?, ?, ?, ?)''',
+            ('主属项目', '跨期', 'OWNER-CROSS', 1),
+        )
+        allocated_period = self.db.execute_write(
+            '''INSERT INTO project_period (project_name, period_name, project_period_code)
+               VALUES (?, ?, ?)''',
+            ('分摊项目', '一期', 'TARGET-1'),
+        )
+        cross_contract_id = self.db.execute_write(
+            '''INSERT INTO contract_master
+               (project_period_id, contract_no, contract_name, contract_amount_origin, is_cross_period)
+               VALUES (?, ?, ?, ?, ?)''',
+            (owner_virtual_period, 'HT-CROSS-OWNER', '跨期主属合同', 800, 1),
+        )
+        cross_master_id = self.db.execute_write(
+            '''INSERT INTO contract_cross_master
+               (contract_id, project_period_id, contract_no, contract_name, origin_contract_amount)
+               VALUES (?, ?, ?, ?, ?)''',
+            (cross_contract_id, owner_virtual_period, 'HT-CROSS-OWNER', '跨期主属合同', 800),
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_cross_allocation
+               (cross_master_id, project_period_id, allocation_ratio, allocated_origin_amount)
+               VALUES (?, ?, ?, ?)''',
+            (cross_master_id, allocated_period, 100, 800),
+        )
+
+        contract_scope = self.db.build_contract_export_preview(
+            ['contract_no', 'project_name', 'period_name'],
+            {
+                'statistics_scope': 'contract',
+                'project_name': '主属项目',
+                'project_period_id': allocated_period,
+            },
+        )
+        period_scope = self.db.build_contract_export_preview(
+            ['contract_no', 'project_name', 'period_name'],
+            {
+                'statistics_scope': 'project_period',
+                'project_period_id': allocated_period,
+            },
+        )
+
+        self.assertEqual([row['contract_no'] for row in contract_scope['rows']], ['HT-CROSS-OWNER'])
+        self.assertEqual(contract_scope['rows'][0]['project_name'], '主属项目')
+        self.assertEqual([row['contract_no'] for row in period_scope['rows']], ['HT-CROSS-OWNER'])
+        self.assertEqual(period_scope['rows'][0]['project_name'], '分摊项目')
 
     def test_contract_export_preview_validates_sign_date_range(self):
         with self.assertRaisesRegex(ValueError, 'YYYY-MM-DD'):

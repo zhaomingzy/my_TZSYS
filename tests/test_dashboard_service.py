@@ -50,6 +50,12 @@ class DashboardServiceTest(unittest.TestCase):
             (self.contract_a, self.period_a, 60),
         )
         self.db.execute_write(
+            '''INSERT INTO contract_change
+               (contract_id, project_period_id, change_no, change_amount)
+               VALUES (?, ?, ?, ?)''',
+            (self.contract_a, self.period_a, 'BG-A', 15),
+        )
+        self.db.execute_write(
             '''INSERT INTO contract_payment
                (contract_id, project_period_id, current_application_amount,
                 current_confirmed_output_amount, payment_status)
@@ -82,7 +88,8 @@ class DashboardServiceTest(unittest.TestCase):
         self.assertEqual(data['metrics']['contract_count'], 4)
         self.assertEqual(data['metrics']['settled_contract_count'], 2)
         self.assertEqual(data['metrics']['contract_amount_origin'], 350)
-        self.assertEqual(data['metrics']['contract_amount_dynamic'], 370)
+        self.assertEqual(data['metrics']['contract_amount_dynamic'], 385)
+        self.assertEqual(data['metrics']['change_amount'], 15)
         self.assertEqual(data['metrics']['settlement_amount'], 60)
         self.assertEqual(data['metrics']['output_amount_confirmed'], 40)
         self.assertEqual(data['metrics']['paid_amount'], 30)
@@ -91,17 +98,27 @@ class DashboardServiceTest(unittest.TestCase):
             sum(item['count'] for item in data['performance_distribution']),
             data['metrics']['contract_count'],
         )
-        self.assertAlmostEqual(data['progress'][0]['ratio'], 60 / 370)
+        self.assertAlmostEqual(data['progress'][0]['ratio'], 60 / 385)
 
     def test_period_and_status_filters_work_individually_and_together(self):
         period_data = get_dashboard_data(project_period_id=self.period_a, database=self.db)
         self.assertEqual(period_data['metrics']['contract_count'], 2)
         self.assertEqual(period_data['metrics']['settled_contract_count'], 0)
-        self.assertEqual(period_data['metrics']['contract_amount_dynamic'], 120)
+        self.assertEqual(period_data['metrics']['contract_amount_dynamic'], 135)
 
         project_data = get_dashboard_data(project_name='项目甲', database=self.db)
         self.assertEqual(project_data['metrics']['contract_count'], 3)
-        self.assertEqual(project_data['metrics']['contract_amount_dynamic'], 170)
+        self.assertEqual(project_data['metrics']['contract_amount_dynamic'], 185)
+        self.assertEqual(project_data['metrics']['change_amount'], 15)
+
+        multi_project_data = get_dashboard_data(
+            project_name=['项目甲', '项目乙'],
+            period_name=['一期', '二期'],
+            performance_status=[0, 1],
+            settlement_status=[1, 2],
+            database=self.db,
+        )
+        self.assertEqual(multi_project_data['metrics']['contract_count'], 3)
 
         contract_scope_project_data = get_dashboard_data(
             project_name='项目甲',
@@ -159,6 +176,37 @@ class DashboardServiceTest(unittest.TestCase):
         zero = get_dashboard_data(settlement_status=1, database=self.db)
         self.assertEqual(zero['metrics']['contract_amount_dynamic'], 0)
         self.assertTrue(all(item['ratio'] == 0 for item in zero['progress']))
+
+    def test_project_period_keyword_filters_dashboard_data_with_existing_scope(self):
+        project_match = get_dashboard_data(
+            project_period_keyword='项目甲',
+            database=self.db,
+        )
+        self.assertEqual(project_match['metrics']['contract_count'], 3)
+        self.assertEqual(project_match['metrics']['contract_amount_dynamic'], 185)
+        self.assertEqual(
+            {row['key']: row['amount'] for row in project_match['amount_comparison']},
+            {
+                'contract_amount_origin': 150.0,
+                'contract_amount_dynamic': 185.0,
+                'output_amount_confirmed': 40.0,
+                'paid_amount': 30.0,
+            },
+        )
+
+        period_match = get_dashboard_data(
+            project_period_keyword='二期',
+            performance_status=0,
+            database=self.db,
+        )
+        self.assertEqual([row['contract_no'] for row in period_match['contracts']], ['HT-D'])
+
+        no_match = get_dashboard_data(
+            project_period_keyword='不存在的项目',
+            database=self.db,
+        )
+        self.assertEqual(no_match['metrics']['contract_count'], 0)
+        self.assertEqual(no_match['contracts'], [])
 
 
 if __name__ == '__main__':

@@ -3,14 +3,22 @@
 # ============================================================
 
 import os
+import queue
 import re
+import shutil
 import sqlite3
+import threading
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
-from src.models.attachment_manager import create_attachment_record
+from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
+from src.models.contract_recognizer import recognize_contract_file
 from src.models.db_manager import db
+from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
+from src.views.contract_selector import SearchableContractSelector
+from src.views.date_picker import DatePickerEntry
+from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
@@ -24,6 +32,87 @@ DATE_PATTERN = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 NUMERIC_LIST_COLUMNS = {'supplement_id', 'supplement_amount'}
 DATE_LIST_COLUMNS = {'sign_date', 'effective_date', 'created_at', 'updated_at'}
+SUPPLEMENT_MANUAL_ENTRY_STYLE = 'SupplementManual.TEntry'
+SUPPLEMENT_MANUAL_COMBO_STYLE = 'SupplementManual.TCombobox'
+SUPPLEMENT_MANUAL_TEXT_STYLE = 'SupplementManual.TText'
+
+RECOGNIZED_FIELD_TO_SUPPLEMENT_FIELD = {
+    'contract_no': '补充编号',
+    'contract_name': '补充名称',
+    'contract_amount_origin': '补充金额',
+    'sign_date': '签订日期',
+    'start_date': '生效日期',
+}
+SUPPLEMENT_REVIEW_FIELDS = tuple(RECOGNIZED_FIELD_TO_SUPPLEMENT_FIELD)
+SUPPLEMENT_REQUIRED_FIELDS = ('contract_no', 'contract_name', 'contract_amount_origin', 'sign_date')
+
+FILE_TYPE_STYLES = {
+    'pdf': ('PDF', '#D04437'),
+    'word': ('DOC', '#2B579A'),
+    'excel': ('XLS', '#217346'),
+    'powerpoint': ('PPT', '#C43E1C'),
+    'image': ('IMG', '#875A9E'),
+    'file': ('FILE', '#6B7280'),
+}
+
+
+def configure_supplement_field_styles():
+    style = ttk.Style()
+    style.configure(SUPPLEMENT_MANUAL_ENTRY_STYLE, fieldbackground='#EAF3FF', bordercolor='#B8D9FF')
+    style.map(SUPPLEMENT_MANUAL_ENTRY_STYLE, fieldbackground=[('readonly', '#EAF3FF'), ('focus', '#FFFFFF')])
+    style.configure(SUPPLEMENT_MANUAL_COMBO_STYLE, fieldbackground='#EAF3FF', bordercolor='#B8D9FF')
+    style.map(SUPPLEMENT_MANUAL_COMBO_STYLE, fieldbackground=[('readonly', '#EAF3FF'), ('focus', '#FFFFFF')])
+    style.configure(
+        SUPPLEMENT_MANUAL_TEXT_STYLE,
+        background='#EAF3FF', borderwidth=1, relief=tk.SOLID,
+        highlightthickness=1, highlightbackground='#B8D9FF', highlightcolor='#B8D9FF',
+        insertbackground='#1C1C1E',
+    )
+
+
+def get_attachment_file_type_style(file_name):
+    extension = os.path.splitext(str(file_name or ''))[1].lower()
+    if extension == '.pdf':
+        return FILE_TYPE_STYLES['pdf']
+    if extension in {'.doc', '.docx', '.rtf'}:
+        return FILE_TYPE_STYLES['word']
+    if extension in {'.xls', '.xlsx', '.csv'}:
+        return FILE_TYPE_STYLES['excel']
+    if extension in {'.ppt', '.pptx'}:
+        return FILE_TYPE_STYLES['powerpoint']
+    if extension in {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'}:
+        return FILE_TYPE_STYLES['image']
+    return FILE_TYPE_STYLES['file']
+
+
+def create_file_type_icons(master):
+    icons = {}
+    for key, (_label, color) in FILE_TYPE_STYLES.items():
+        icon = tk.PhotoImage(master=master, width=14, height=16)
+        icon.put('#FFFFFF', to=(0, 0, 14, 16))
+        icon.put(color, to=(2, 1, 12, 15))
+        icon.put('#FFFFFF', to=(3, 2, 11, 5))
+        icon.put('#D1D5DB', to=(9, 1, 12, 4))
+        icons[key] = icon
+    return icons
+
+
+def get_attachment_file_type_icon_key(file_name):
+    label, _color = get_attachment_file_type_style(file_name)
+    return {
+        'PDF': 'pdf', 'DOC': 'word', 'XLS': 'excel', 'PPT': 'powerpoint', 'IMG': 'image',
+    }.get(label, 'file')
+
+
+def format_attachment_size(size):
+    if size in (None, ''):
+        return ''
+    value = float(size)
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if value < 1024 or unit == 'GB':
+            return f'{value:.0f} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+        value /= 1024
+    return ''
 
 
 def parse_contract_id(contract_text):
@@ -126,9 +215,19 @@ def normalize_supplement_values(database, values):
         'effective_date': validate_date_text(values.get('effective_date'), '生效日期'),
         'affects_origin_amount': int(values.get('affects_origin_amount', 1)),
         'file_id': values.get('file_id'),
-        'status': 1,
+        'status': int(values.get('status', 1)),
         'remark': str(values.get('remark') or '').strip(),
     }
+
+
+def recognized_supplement_field_values(recognized):
+    """Return non-empty recognized values that can be safely applied to source fields."""
+    values = {}
+    for recognized_field, supplement_field in RECOGNIZED_FIELD_TO_SUPPLEMENT_FIELD.items():
+        value = recognized.get(recognized_field)
+        if value not in (None, ''):
+            values[supplement_field] = str(value)
+    return values
 
 
 def save_contract_supplement(database, values, supplement_id=None):
@@ -208,11 +307,26 @@ def delete_contract_supplement(database, supplement_id):
         database.refresh_contract_rollups(rows[0]['contract_id'])
 
 
+def sync_supplement_primary_attachment(database, supplement_id):
+    """Keep file_id pointing to the newest remaining supplement attachment."""
+    attachments = list_attachments('contract_supplement', supplement_id, database=database)
+    file_id = str(attachments[0]['attachment_id']) if attachments else None
+    database.execute_write(
+        '''UPDATE contract_supplement
+           SET file_id = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE supplement_id = ?''',
+        (file_id, supplement_id),
+    )
+    return file_id
+
+
 def get_contract_supplements(database):
     return database.execute_query(
         '''
         SELECT
             s.*,
+            CASE s.supplement_type WHEN 1 THEN '一般补充' WHEN 2 THEN '金额调整'
+                WHEN 3 THEN '工期调整' WHEN 9 THEN '其他' ELSE '' END AS supplement_type_label,
             c.contract_no,
             c.contract_name,
             c.contract_amount_origin,
@@ -337,13 +451,16 @@ class SupplementEntryDialog:
         self.supplement_id = supplement_id
         self.existing_file_id = None
         self.file_path = None
+        self.save_attachment_choice = None
         self.contract_options = []
+        configure_supplement_field_styles()
 
         self.window = tk.Toplevel(parent)
         self.window.title('修改补充合同' if supplement_id else '新建补充合同')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
-        self.window.minsize(760, 300)
+        self.window.geometry('1280x760')
+        self.window.minsize(1160, 680)
 
         main = ttk.Frame(self.window, padding=12)
         main.pack(fill=tk.BOTH, expand=True)
@@ -351,38 +468,74 @@ class SupplementEntryDialog:
         form = ttk.LabelFrame(main, text='补充合同源数据', padding=10)
         form.pack(fill=tk.X)
         self.fields = {}
+        self.field_vars = {}
         definitions = [
-            ('原合同', 0, 0), ('补充编号', 0, 1), ('补充名称', 0, 2),
-            ('补充类型', 1, 0), ('补充金额', 1, 1), ('是否影响原金额', 1, 2),
-            ('签订日期', 2, 0), ('生效日期', 2, 1),
-            ('备注', 3, 0),
+            ('搜索合同', 0, 0),
+            ('补充编号', 1, 0), ('补充名称', 1, 1), ('补充类型', 1, 2),
+            ('补充金额', 2, 0), ('是否影响原金额', 2, 1), ('状态', 2, 2),
+            ('签订日期', 3, 0), ('生效日期', 3, 1),
+            ('备注', 4, 0),
         ]
+        required_labels = {'补充编号', '补充名称', '补充金额', '签订日期'}
         for label, row, col in definitions:
-            ttk.Label(form, text=f'{label}:').grid(row=row, column=col * 2, sticky=tk.E, padx=4, pady=4)
+            label_frame = ttk.Frame(form)
+            label_frame.grid(row=row, column=col * 2, sticky=tk.E, padx=4, pady=4)
+            ttk.Label(label_frame, text=f'{label}:').pack(side=tk.LEFT)
+            if label in required_labels:
+                ttk.Label(label_frame, text='*', foreground='#C62828', font=('Microsoft YaHei', 10, 'bold')).pack(
+                    side=tk.LEFT, padx=(2, 0)
+                )
 
-        self.contract_combo = ttk.Combobox(form, width=34, state='readonly')
-        self.contract_combo.grid(row=0, column=1, sticky=tk.EW, padx=4, pady=4)
+        self.contract_options = get_contract_options(db)
+        self.contract_selector = SearchableContractSelector(form, self.contract_options)
+        self.contract_selector.grid(row=0, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
 
         for label, row, col in (
-            ('补充编号', 0, 1),
-            ('补充名称', 0, 2),
-            ('补充金额', 1, 1),
-            ('签订日期', 2, 0),
-            ('生效日期', 2, 1),
-            ('备注', 3, 0),
+            ('补充编号', 1, 0),
+            ('补充名称', 1, 1),
+            ('补充金额', 2, 0),
+            ('签订日期', 3, 0), ('生效日期', 3, 1),
+            ('备注', 4, 0),
         ):
-            entry = ttk.Entry(form, width=22)
-            columnspan = 5 if label == '备注' else 1
-            entry.grid(row=row, column=col * 2 + 1, columnspan=columnspan, sticky=tk.EW, padx=4, pady=4)
+            if label in {'签订日期', '生效日期'}:
+                variable = tk.StringVar()
+                widget = DatePickerEntry(form, textvariable=variable, width=16, entry_style=SUPPLEMENT_MANUAL_ENTRY_STYLE)
+                widget.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
+                self.fields[label] = widget
+                self.field_vars[label] = variable
+                continue
+            if label == '备注':
+                remark_frame = ttk.Frame(form)
+                remark_frame.grid(row=row, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
+                entry = tk.Text(
+                    remark_frame,
+                    height=3,
+                    wrap=tk.WORD,
+                    background='#EAF3FF', relief=tk.SOLID, borderwidth=1,
+                    highlightthickness=1, highlightbackground='#B8D9FF', highlightcolor='#B8D9FF',
+                    insertbackground='#1C1C1E',
+                )
+                entry.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+                scrollbar = ttk.Scrollbar(remark_frame, orient=tk.VERTICAL, command=entry.yview)
+                scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+                entry.configure(yscrollcommand=scrollbar.set)
+                self.fields[label] = entry
+                continue
+            entry = ttk.Entry(form, width=22, style=SUPPLEMENT_MANUAL_ENTRY_STYLE)
+            entry.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
             self.fields[label] = entry
 
-        self.type_combo = ttk.Combobox(form, values=tuple(SUPPLEMENT_TYPES), width=20, state='readonly')
+        self.type_combo = ttk.Combobox(form, values=tuple(SUPPLEMENT_TYPES), width=20, state='readonly', style=SUPPLEMENT_MANUAL_COMBO_STYLE)
         self.type_combo.set('一般补充')
-        self.type_combo.grid(row=1, column=1, sticky=tk.EW, padx=4, pady=4)
+        self.type_combo.grid(row=1, column=5, sticky=tk.EW, padx=4, pady=4)
 
-        self.affects_combo = ttk.Combobox(form, values=tuple(YES_NO), width=20, state='readonly')
+        self.affects_combo = ttk.Combobox(form, values=tuple(YES_NO), width=20, state='readonly', style=SUPPLEMENT_MANUAL_COMBO_STYLE)
         self.affects_combo.set('是')
-        self.affects_combo.grid(row=1, column=5, sticky=tk.EW, padx=4, pady=4)
+        self.affects_combo.grid(row=2, column=3, sticky=tk.EW, padx=4, pady=4)
+
+        self.status_combo = ttk.Combobox(form, values=tuple(SUPPLEMENT_STATUS), width=20, state='readonly', style=SUPPLEMENT_MANUAL_COMBO_STYLE)
+        self.status_combo.set('生效')
+        self.status_combo.grid(row=2, column=5, sticky=tk.EW, padx=4, pady=4)
 
         for col in (1, 3, 5):
             form.columnconfigure(col, weight=1)
@@ -392,6 +545,12 @@ class SupplementEntryDialog:
         self.file_label = ttk.Label(file_frame, text='未选择附件')
         self.file_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(file_frame, text='选择附件', command=self.browse_file).pack(side=tk.LEFT, padx=4)
+        self.recognize_button = ttk.Button(file_frame, text='识别字段', command=self.on_recognize_file)
+        self.recognize_button.pack(side=tk.LEFT, padx=4)
+        ttk.Button(file_frame, text='AI复核设置', command=self.open_ai_review_settings).pack(side=tk.LEFT, padx=4)
+
+        self.attachment_status_var = tk.StringVar(value='附件保存状态：未决定')
+        ttk.Label(main, textvariable=self.attachment_status_var).pack(anchor=tk.W, pady=(6, 0))
 
         action_frame = ttk.Frame(main)
         action_frame.pack(fill=tk.X, pady=(12, 0))
@@ -404,14 +563,7 @@ class SupplementEntryDialog:
 
     def load_contracts(self, selected_id=None):
         self.contract_options = get_contract_options(db)
-        self.contract_combo['values'] = [option['label'] for option in self.contract_options]
-        if selected_id is not None:
-            for option in self.contract_options:
-                if option['id'] == selected_id:
-                    self.contract_combo.set(option['label'])
-                    return
-        if self.contract_options and not self.contract_combo.get():
-            self.contract_combo.set(self.contract_options[0]['label'])
+        self.contract_selector.set_options(self.contract_options, selected_id=selected_id)
 
     def load_existing_supplement(self):
         row = get_contract_supplement_detail(db, self.supplement_id)
@@ -430,42 +582,148 @@ class SupplementEntryDialog:
             '备注': row['remark'],
         }
         for label, value in field_values.items():
-            entry = self.fields[label]
-            entry.delete(0, tk.END)
-            entry.insert(0, '' if value is None else str(value))
+            self.set_field_value(label, '' if value is None else str(value))
         self.type_combo.set(SUPPLEMENT_TYPE_LABELS.get(row['supplement_type'], '一般补充'))
         self.affects_combo.set(YES_NO_LABELS.get(row['affects_origin_amount'], '是'))
+        self.status_combo.set(SUPPLEMENT_STATUS_LABELS.get(row['status'], '生效'))
         self.existing_file_id = row['file_id']
         if self.existing_file_id:
             attachment_name = row.get('file_name') or f'附件ID {self.existing_file_id}'
             self.file_label.config(text=f'当前附件: {attachment_name}')
+        self.attachment_status_var.set('附件保存状态：保留已有附件')
 
     def browse_file(self):
-        path = filedialog.askopenfilename(parent=self.window)
+        path = filedialog.askopenfilename(
+            parent=self.window,
+            filetypes=[
+                ('合同文件', '*.doc *.docx *.pdf'),
+                ('Word 文档', '*.doc *.docx'),
+                ('PDF 文件', '*.pdf'),
+                ('所有文件', '*.*'),
+            ],
+        )
         if path:
             self.file_path = path
+            self.save_attachment_choice = None
             self.file_label.config(text=f'已选: {os.path.basename(path)}')
+            self.attachment_status_var.set('附件保存状态：未决定')
+
+    def open_ai_review_settings(self):
+        AiReviewSettingsDialog(self.window)
+
+    def get_field_value(self, label):
+        if label in self.field_vars:
+            return self.field_vars[label].get().strip()
+        widget = self.fields[label]
+        if isinstance(widget, tk.Text):
+            return widget.get('1.0', 'end-1c').strip()
+        return widget.get().strip()
+
+    def set_field_value(self, label, value):
+        if label in self.field_vars:
+            self.field_vars[label].set(value)
+            return
+        widget = self.fields[label]
+        if isinstance(widget, tk.Text):
+            widget.delete('1.0', tk.END)
+            widget.insert('1.0', value)
+            return
+        widget.delete(0, tk.END)
+        widget.insert(0, value)
+
+    def prompt_attachment_choice(self):
+        if not self.file_path:
+            self.save_attachment_choice = False
+            self.attachment_status_var.set('附件保存状态：未选择文件')
+            return False
+        answer = messagebox.askyesno(
+            '附件保存确认',
+            '当前识别所选文件是否在保存补充合同时一并保存为该补充合同附件？',
+            parent=self.window,
+        )
+        self.save_attachment_choice = answer
+        self.attachment_status_var.set('附件保存状态：保存为补充合同附件' if answer else '附件保存状态：不保存为补充合同附件')
+        return answer
+
+    def ensure_attachment_choice(self):
+        if not self.file_path:
+            return False
+        if self.save_attachment_choice is None:
+            return self.prompt_attachment_choice()
+        return self.save_attachment_choice
+
+    def apply_recognized_fields(self, recognized):
+        values = recognized_supplement_field_values(recognized)
+        for label, value in values.items():
+            self.set_field_value(label, value)
+        return values
+
+    def on_recognize_file(self):
+        if not self.file_path:
+            messagebox.showwarning('提示', '请先选择补充合同文件', parent=self.window)
+            return
+        self.recognize_button.configure(state=tk.DISABLED)
+        progress_dialog = RecognitionProgressDialog(self.window)
+        result_queue = queue.Queue()
+
+        def report_status(status):
+            result_queue.put(('status', status))
+
+        def recognize_worker():
+            try:
+                result_queue.put(('success', recognize_contract_file(
+                    self.file_path,
+                    progress_callback=report_status,
+                    include_source_text=True,
+                    review_fields=SUPPLEMENT_REVIEW_FIELDS,
+                    required_fields=SUPPLEMENT_REQUIRED_FIELDS,
+                )))
+            except Exception as exc:
+                result_queue.put(('error', str(exc)))
+
+        threading.Thread(target=recognize_worker, daemon=True).start()
+
+        def poll_result():
+            try:
+                while True:
+                    event, payload = result_queue.get_nowait()
+                    if event == 'status':
+                        progress_dialog.set_status(payload)
+                        continue
+                    progress_dialog.close()
+                    self.recognize_button.configure(state=tk.NORMAL)
+                    if event == 'error':
+                        messagebox.showerror('识别失败', payload, parent=self.window)
+                    else:
+                        payload.pop('_source_text', None)
+                        self.apply_recognized_fields(payload)
+                        TextReportDialog(self.window, '识别结果', payload)
+                    return
+            except queue.Empty:
+                self.window.after(100, poll_result)
+
+        self.window.after(100, poll_result)
 
     def collect_values(self):
         return {
-            'contract_id': parse_contract_id(self.contract_combo.get()),
-            'supplement_no': self.fields['补充编号'].get(),
-            'supplement_name': self.fields['补充名称'].get(),
+            'contract_id': self.contract_selector.get_selected_id(),
+            'supplement_no': self.get_field_value('补充编号'),
+            'supplement_name': self.get_field_value('补充名称'),
             'supplement_type': SUPPLEMENT_TYPES.get(self.type_combo.get(), 1),
-            'supplement_amount': self.fields['补充金额'].get(),
-            'sign_date': self.fields['签订日期'].get(),
-            'effective_date': self.fields['生效日期'].get(),
+            'supplement_amount': self.get_field_value('补充金额'),
+            'sign_date': self.get_field_value('签订日期'),
+            'effective_date': self.get_field_value('生效日期'),
             'affects_origin_amount': YES_NO.get(self.affects_combo.get(), 1),
             'file_id': self.existing_file_id,
-            'status': 1,
-            'remark': self.fields['备注'].get(),
+            'status': SUPPLEMENT_STATUS.get(self.status_combo.get(), 1),
+            'remark': self.get_field_value('备注'),
         }
 
     def on_save(self):
         try:
             values = self.collect_values()
             supplement_id = save_contract_supplement(db, values, self.supplement_id)
-            if self.file_path:
+            if self.file_path and self.ensure_attachment_choice():
                 attachment = create_attachment_record(
                     self.file_path,
                     related_table='contract_supplement',
@@ -496,6 +754,9 @@ class ContractSupplementView:
     def __init__(self, parent):
         self.parent = parent
         self.current_id = None
+        self.current_attachments = []
+        self.checked_supplement_ids = set()
+        self.checked_attachment_ids = set()
         self.detail_vars = {}
         self.sort_column = 'supplement_id'
         self.sort_descending = True
@@ -516,18 +777,34 @@ class ContractSupplementView:
         ttk.Button(actions, text='修改', command=self.open_edit_supplement).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='删除', command=self.on_delete).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='刷新', command=self.refresh).pack(side=tk.LEFT, padx=4)
+        self.ledger_tools = LedgerToolController(
+            self, actions, '补充合同', 'supplement_id', self.checked_supplement_ids, '签订日期', 'sign_date',
+            (
+                ExportColumn('supplement_no', '补充编号'), ExportColumn('supplement_name', '补充名称'),
+                ExportColumn('contract_no', '原合同编号'), ExportColumn('contract_name', '原合同名称'),
+                ExportColumn('project_name', '项目名称'), ExportColumn('period_name', '分期名称'),
+                ExportColumn('supplement_type_label', '补充类型'),
+                ExportColumn('supplement_amount', '补充金额', 'number'),
+                ExportColumn('sign_date', '签订日期', 'date'), ExportColumn('effective_date', '生效日期', 'date'),
+                ExportColumn('created_at', '创建时间'), ExportColumn('updated_at', '更新时间'),
+            ),
+            lambda row: f'{row.get("supplement_name")}_{row.get("supplement_no")}',
+            'contract_supplement', db,
+            extra_filters=(('补充类型', 'supplement_type_label', tuple(SUPPLEMENT_TYPES)),),
+        )
 
         list_frame = ttk.LabelFrame(main, text='补充合同清单', padding=5)
         list_frame.pack(fill=tk.BOTH, expand=True)
 
-        self.columns = (
+        self.supplement_columns = (
             'supplement_id', 'supplement_no', 'supplement_name', 'contract_no',
             'contract_name', 'project_period', 'supplement_type', 'supplement_amount',
             'sign_date', 'effective_date', 'affects_origin_amount',
             'file_id', 'created_at', 'updated_at',
         )
+        self.columns = ('selected',) + self.supplement_columns
         self.headers = (
-            'ID', '补充编号', '补充名称', '原合同编号',
+            '选择', 'ID', '补充编号', '补充名称', '原合同编号',
             '原合同名称', '项目分期', '补充类型', '补充金额',
             '签订日期', '生效日期', '影响原金额',
             '附件ID', '创建时间', '更新时间',
@@ -542,8 +819,10 @@ class ContractSupplementView:
         style = ttk.Style(self.tree)
         style.configure('Supplement.Treeview.Heading', relief='solid', borderwidth=1)
         for column, header in zip(self.columns, self.headers):
-            self.tree.heading(column, text=header, command=lambda col=column: self.on_sort(col))
+            command = '' if column == 'selected' else lambda col=column: self.on_sort(col)
+            self.tree.heading(column, text=header, command=command)
             self.tree.column(column, width=110, anchor=tk.W, stretch=False)
+        self.tree.column('selected', width=52, minwidth=52, stretch=False, anchor=tk.CENTER)
         self.tree.column('supplement_id', width=60, anchor=tk.CENTER)
         self.tree.column('supplement_name', width=170)
         self.tree.column('contract_name', width=190)
@@ -561,6 +840,7 @@ class ContractSupplementView:
         add_horizontal_scrollbar(list_frame, self.tree)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
+        self.tree.bind('<Button-1>', self.on_supplement_checkbox_click, add='+')
 
     def build_detail_fields(self, parent):
         sections = [
@@ -568,11 +848,12 @@ class ContractSupplementView:
                 ('补充编号', 'supplement_no'), ('补充名称', 'supplement_name'), ('补充类型', 'supplement_type_label'),
                 ('原合同编号', 'contract_no'), ('原合同名称', 'contract_name'), ('项目分期', 'project_period'),
                 ('签订日期', 'sign_date'), ('生效日期', 'effective_date'),
-                ('是否影响原金额', 'affects_origin_amount_label'), ('附件编号', 'file_id'), ('附件名称', 'file_name'),
+                ('状态', 'status_label'), ('是否影响原金额', 'affects_origin_amount_label'),
+                ('附件编号', 'file_id'), ('附件名称', 'file_name'),
             ]),
-            ('金额与只读汇总', [
+            ('金额汇总', [
                 ('补充金额', 'supplement_amount'), ('原合同原始金额', 'contract_amount_origin'), ('原合同动态金额', 'contract_amount_dynamic'),
-                ('附件类型', 'file_type'), ('附件大小', 'file_size'), ('创建时间', 'created_at'), ('更新时间', 'updated_at'),
+                ('附件类型', 'file_type'), ('创建时间', 'created_at'), ('更新时间', 'updated_at'),
             ]),
         ]
         self.amount_keys = {'supplement_amount', 'contract_amount_origin', 'contract_amount_dynamic'}
@@ -603,6 +884,39 @@ class ContractSupplementView:
         remark_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.remark_text.configure(yscrollcommand=remark_scrollbar.set, state=tk.DISABLED)
 
+        attachment_row = row_offset + 1
+        ttk.Label(parent, text='合同附件:').grid(row=attachment_row, column=0, sticky=tk.NW, padx=4, pady=4)
+        attachment_frame = ttk.Frame(parent)
+        attachment_frame.grid(row=attachment_row, column=1, columnspan=7, sticky=tk.EW, padx=4, pady=4)
+        self.attachment_tree = ttk.Treeview(
+            attachment_frame,
+            columns=('selected', 'file_name', 'file_type', 'file_size', 'uploaded_at'),
+            show='tree headings',
+            height=4,
+        )
+        headers = ('选择', '文件名', '格式', '大小', '上传时间')
+        widths = {'selected': 52, 'file_name': 360, 'file_type': 90, 'file_size': 100, 'uploaded_at': 155}
+        for column, header in zip(self.attachment_tree['columns'], headers):
+            self.attachment_tree.heading(column, text=header)
+            self.attachment_tree.column(column, width=widths[column], stretch=False,
+                                        anchor=tk.CENTER if column == 'selected' else tk.W)
+        self.attachment_tree.heading('#0', text='类型')
+        self.attachment_tree.column('#0', width=62, stretch=False, anchor=tk.W)
+        self.attachment_icons = create_file_type_icons(self.attachment_tree)
+        self.attachment_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        attachment_scrollbar = ttk.Scrollbar(attachment_frame, orient=tk.VERTICAL, command=self.attachment_tree.yview)
+        attachment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.attachment_tree.configure(yscrollcommand=attachment_scrollbar.set)
+        self.attachment_tree.bind('<Double-1>', self.on_attachment_double_click)
+        self.attachment_tree.bind('<Button-1>', self.on_attachment_checkbox_click, add='+')
+
+        attachment_actions = ttk.Frame(parent)
+        attachment_actions.grid(row=attachment_row + 1, column=1, columnspan=7, sticky=tk.W, padx=4, pady=(0, 4))
+        ttk.Label(attachment_actions, text='双击附件可打开预览').pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Button(attachment_actions, text='上传附件', command=self.upload_supplement_attachment).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(attachment_actions, text='下载附件', command=self.download_selected_attachment).pack(side=tk.LEFT)
+        ttk.Button(attachment_actions, text='删除附件', command=self.delete_selected_attachment).pack(side=tk.LEFT, padx=(4, 0))
+
         for col in (0, 2, 4, 6):
             parent.columnconfigure(col, minsize=90)
         for col in (1, 3, 5, 7):
@@ -612,8 +926,9 @@ class ContractSupplementView:
         target_id = selected_id if selected_id is not None else self.current_id
         for item in self.tree.get_children():
             self.tree.delete(item)
+        rows = self.ledger_tools.prepare_rows(get_contract_supplements(db))
         rows = sort_supplement_rows(
-            get_contract_supplements(db),
+            rows,
             self.sort_column,
             self.sort_descending,
         )
@@ -625,7 +940,10 @@ class ContractSupplementView:
 
         selected_item = None
         for row in rows:
-            item_id = self.tree.insert('', tk.END, values=list_row_values(row, self.columns))
+            checked = '☑' if row['supplement_id'] in self.checked_supplement_ids else '☐'
+            item_id = self.tree.insert(
+                '', tk.END, values=(checked,) + list_row_values(row, self.supplement_columns)
+            )
             if row['supplement_id'] == target_id:
                 selected_item = item_id
         autofit_treeview_columns(self.tree)
@@ -637,6 +955,8 @@ class ContractSupplementView:
             self.clear_detail()
 
     def on_sort(self, column):
+        if column == 'selected':
+            return
         if self.sort_column == column:
             self.sort_descending = not self.sort_descending
         else:
@@ -648,20 +968,21 @@ class ContractSupplementView:
         selection = self.tree.selection()
         if not selection:
             return
-        self.current_id = int(self.tree.item(selection[0])['values'][0])
+        self.current_id = int(self.tree.item(selection[0])['values'][1])
         row = get_contract_supplement_detail(db, self.current_id)
         if not row:
             self.clear_detail()
             return
         self.populate_detail(row)
+        self.load_attachments()
 
     def populate_detail(self, row):
         detail_values = dict(row)
         detail_values.update({
             'project_period': format_project_period(row),
             'supplement_type_label': SUPPLEMENT_TYPE_LABELS.get(row['supplement_type'], ''),
+            'status_label': SUPPLEMENT_STATUS_LABELS.get(row['status'], ''),
             'affects_origin_amount_label': YES_NO_LABELS.get(row['affects_origin_amount'], ''),
-            'file_size': '' if row.get('file_size') is None else str(row['file_size']),
         })
         for key, variable in self.detail_vars.items():
             value = detail_values.get(key, '')
@@ -676,9 +997,155 @@ class ContractSupplementView:
 
     def clear_detail(self):
         self.current_id = None
+        self.current_attachments = []
         for variable in self.detail_vars.values():
             variable.set('')
         self.set_remark('')
+        for item in self.attachment_tree.get_children():
+            self.attachment_tree.delete(item)
+
+    def on_supplement_checkbox_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) != '#1':
+            return
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        supplement_id = int(self.tree.item(item_id)['values'][1])
+        if supplement_id in self.checked_supplement_ids:
+            self.checked_supplement_ids.remove(supplement_id)
+        else:
+            self.checked_supplement_ids.add(supplement_id)
+        self.tree.set(item_id, 'selected', '☑' if supplement_id in self.checked_supplement_ids else '☐')
+        self.ledger_tools.sync_selection_button()
+        return 'break'
+
+    def load_attachments(self):
+        for item in self.attachment_tree.get_children():
+            self.attachment_tree.delete(item)
+        self.current_attachments = list_attachments('contract_supplement', self.current_id)
+        self.checked_attachment_ids.intersection_update(
+            {attachment['attachment_id'] for attachment in self.current_attachments}
+        )
+        for attachment in self.current_attachments:
+            attachment_id = attachment['attachment_id']
+            checked = '☑' if attachment_id in self.checked_attachment_ids else '☐'
+            type_label, _color = get_attachment_file_type_style(attachment['file_name'])
+            icon_key = get_attachment_file_type_icon_key(attachment['file_name'])
+            self.attachment_tree.insert(
+                '', tk.END, iid=str(attachment_id), text=type_label,
+                image=self.attachment_icons[icon_key],
+                values=(checked, attachment['file_name'], attachment.get('file_type') or '',
+                        format_attachment_size(attachment.get('file_size')), attachment.get('uploaded_at') or ''),
+            )
+
+    def on_attachment_checkbox_click(self, event):
+        if self.attachment_tree.identify_region(event.x, event.y) != 'cell' or self.attachment_tree.identify_column(event.x) != '#1':
+            return
+        item_id = self.attachment_tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        attachment_id = int(item_id)
+        if attachment_id in self.checked_attachment_ids:
+            self.checked_attachment_ids.remove(attachment_id)
+        else:
+            self.checked_attachment_ids.add(attachment_id)
+        self.attachment_tree.set(item_id, 'selected', '☑' if attachment_id in self.checked_attachment_ids else '☐')
+        return 'break'
+
+    def get_selected_attachment(self):
+        selection = self.attachment_tree.selection()
+        if not selection:
+            return None
+        return next(
+            (item for item in self.current_attachments if str(item['attachment_id']) == str(selection[0])),
+            None,
+        )
+
+    def on_attachment_double_click(self, event):
+        if self.attachment_tree.identify_region(event.x, event.y) != 'cell' or self.attachment_tree.identify_column(event.x) != '#2':
+            return 'break'
+        item_id = self.attachment_tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        self.attachment_tree.selection_set(item_id)
+        self.preview_selected_attachment()
+        return 'break'
+
+    def upload_supplement_attachment(self):
+        if not self.current_id:
+            messagebox.showwarning('提示', '请先选择一条补充合同记录')
+            return
+        path = filedialog.askopenfilename(parent=self.parent.winfo_toplevel(), title='上传补充合同附件')
+        if not path:
+            return
+        try:
+            attachment = create_attachment_record(
+                path, related_table='contract_supplement', related_id=self.current_id,
+                description='补充合同附件',
+            )
+            db.execute_write(
+                'UPDATE contract_supplement SET file_id = ?, updated_at = CURRENT_TIMESTAMP WHERE supplement_id = ?',
+                (str(attachment['attachment_id']), self.current_id),
+            )
+        except Exception as exc:
+            messagebox.showerror('错误', f'上传附件失败: {exc}')
+            return
+        self.load_attachments()
+        self.on_select(None)
+
+    def delete_selected_attachment(self):
+        selected_ids = set(self.checked_attachment_ids)
+        if not selected_ids:
+            attachment = self.get_selected_attachment()
+            selected_ids = {attachment['attachment_id']} if attachment else set()
+        if not selected_ids:
+            messagebox.showwarning('提示', '请先选择一个附件')
+            return
+        if not messagebox.askyesno('确认删除', f'确定删除所选的 {len(selected_ids)} 个附件？'):
+            return
+        try:
+            for attachment_id in selected_ids:
+                delete_attachment_record(attachment_id)
+            sync_supplement_primary_attachment(db, self.current_id)
+        except Exception as exc:
+            messagebox.showerror('错误', f'删除附件失败: {exc}')
+            return
+        self.checked_attachment_ids.difference_update(selected_ids)
+        self.load_attachments()
+        self.on_select(None)
+
+    def preview_selected_attachment(self):
+        attachment = self.get_selected_attachment()
+        if not attachment:
+            messagebox.showwarning('提示', '请先选择一个附件')
+            return
+        if not os.path.isfile(attachment['file_path']):
+            messagebox.showerror('错误', f'附件文件不存在：\n{attachment["file_path"]}')
+            return
+        try:
+            os.startfile(attachment['file_path'])
+        except Exception as exc:
+            messagebox.showerror('错误', f'预览附件失败: {exc}')
+
+    def download_selected_attachment(self):
+        attachment = self.get_selected_attachment()
+        if not attachment:
+            messagebox.showwarning('提示', '请先选择一个附件')
+            return
+        if not os.path.isfile(attachment['file_path']):
+            messagebox.showerror('错误', f'附件文件不存在：\n{attachment["file_path"]}')
+            return
+        target_path = filedialog.asksaveasfilename(
+            parent=self.parent.winfo_toplevel(), title='下载附件', initialfile=attachment['file_name'],
+        )
+        if not target_path:
+            return
+        try:
+            shutil.copy2(attachment['file_path'], target_path)
+        except Exception as exc:
+            messagebox.showerror('错误', f'下载附件失败: {exc}')
+            return
+        messagebox.showinfo('成功', f'附件已保存到：\n{target_path}')
 
     def open_new_supplement(self):
         SupplementEntryDialog(self.parent, lambda supplement_id: self.refresh(supplement_id))
@@ -694,18 +1161,23 @@ class ContractSupplementView:
         )
 
     def on_delete(self):
-        if not self.current_id:
+        selected_ids = set(self.checked_supplement_ids)
+        if not selected_ids and self.current_id:
+            selected_ids = {self.current_id}
+        if not selected_ids:
             messagebox.showwarning('提示', '请先选择一条补充合同记录')
             return
-        if not messagebox.askyesno('确认删除', '确定删除选中的补充合同？'):
+        if not confirm_batch_delete(self.parent, '补充合同', len(selected_ids)):
             return
         try:
-            delete_contract_supplement(db, self.current_id)
+            for supplement_id in selected_ids:
+                delete_contract_supplement(db, supplement_id)
         except sqlite3.IntegrityError as exc:
             messagebox.showerror('错误', f'删除失败，记录仍被引用: {exc}')
             return
         except Exception as exc:
             messagebox.showerror('错误', f'删除失败: {exc}')
             return
+        self.checked_supplement_ids.difference_update(selected_ids)
         self.refresh()
-        messagebox.showinfo('成功', '补充合同已删除')
+        messagebox.showinfo('成功', f'已删除 {len(selected_ids)} 条补充合同')

@@ -3,6 +3,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -10,15 +11,25 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from src.models.db_manager import DatabaseManager
+from src.views.contract_selector import filter_contract_options
 from src.views.contract_settlement_view import (
     calculate_contract_settlement_total,
     delete_settlement,
     get_settlement_detail,
     get_settlement_rows,
+    get_contract_options,
     parse_contract_id,
     parse_settlement_amount,
     save_settlement,
+    SETTLEMENT_RECOGNITION_FIELD_LABELS,
+    SETTLEMENT_TYPES,
     sort_settlement_rows,
+)
+from src.views.contract_master_view import summarize_recognition
+from src.models.contract_settlement_recognizer import (
+    has_settlement_core_fields,
+    recognize_settlement_text,
+    review_settlement_recognition,
 )
 
 
@@ -62,6 +73,14 @@ class ContractSettlementDbTest(unittest.TestCase):
             (settlement_id,),
         )
         return rows[0] if rows else None
+
+    def test_contract_options_support_shared_live_search_fields(self):
+        options = get_contract_options(self.db)
+        for keyword in ('HT-SET-001', 'Settlement Contract', 'Project Alpha', 'ALPHA-P1'):
+            self.assertEqual(
+                [option['id'] for option in filter_contract_options(options, keyword)],
+                [self.contract_id],
+            )
 
     def test_settlement_insert_update_delete(self):
         settlement_id = save_settlement(
@@ -125,6 +144,54 @@ class ContractSettlementDbTest(unittest.TestCase):
             (self.contract_id,),
         )[0]
         self.assertEqual(master['settlement_status'], 0)
+
+    def test_stage_settlements_repeat_but_final_settlement_is_unique(self):
+        base = {
+            'contract_id': self.contract_id,
+            'settlement_name': 'Settlement',
+            'settlement_amount': 100,
+            'settlement_date': '2026-07-09',
+        }
+        first_stage = save_settlement(self.db, {
+            **base, 'settlement_no': 'JS-STAGE-1',
+            'settlement_type': SETTLEMENT_TYPES['阶段结算'],
+        })
+        save_settlement(self.db, {
+            **base, 'settlement_no': 'JS-STAGE-2',
+            'settlement_type': SETTLEMENT_TYPES['阶段结算'],
+        })
+        final_id = save_settlement(self.db, {
+            **base, 'settlement_no': 'JS-FINAL-1',
+            'settlement_type': SETTLEMENT_TYPES['最终结算'],
+        })
+        self.assertEqual(self.get_settlement(final_id)['settlement_type'], SETTLEMENT_TYPES['最终结算'])
+
+        with self.assertRaisesRegex(ValueError, '已存在最终结算'):
+            save_settlement(self.db, {
+                **base, 'settlement_no': 'JS-FINAL-2',
+                'settlement_type': SETTLEMENT_TYPES['最终结算'],
+            })
+
+        save_settlement(self.db, {
+            **base, 'settlement_no': 'JS-FINAL-1-UPDATED',
+            'settlement_type': SETTLEMENT_TYPES['最终结算'],
+        }, settlement_id=final_id)
+        self.assertEqual(self.get_settlement(first_stage)['settlement_type'], SETTLEMENT_TYPES['阶段结算'])
+
+    def test_database_unique_index_blocks_duplicate_final_settlement(self):
+        self.db.execute_write(
+            '''INSERT INTO contract_settlement
+               (contract_id, project_period_id, settlement_type)
+               VALUES (?, ?, ?)''',
+            (self.contract_id, self.period_id, SETTLEMENT_TYPES['最终结算']),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute_write(
+                '''INSERT INTO contract_settlement
+                   (contract_id, project_period_id, settlement_type)
+                   VALUES (?, ?, ?)''',
+                (self.contract_id, self.period_id, SETTLEMENT_TYPES['最终结算']),
+            )
 
     def test_no_settlement_contract_keeps_no_settlement_status_when_synced(self):
         self.db.execute_write(
@@ -261,6 +328,74 @@ class ContractSettlementDbTest(unittest.TestCase):
 
 
 class ContractSettlementViewLogicTest(unittest.TestCase):
+    def test_settlement_text_recognition_extracts_source_fields(self):
+        result = recognize_settlement_text(
+            '结算编号：JS-2026-01\n结算名称：一标段竣工结算\n'
+            '结算金额：1,234.50元\n结算日期：2026年7月9日\n'
+            '结算依据：合同及竣工结算审核报告\n备注：已完成审核'
+        )
+        self.assertEqual(result['settlement_no'], 'JS-2026-01')
+        self.assertEqual(result['settlement_name'], '一标段竣工结算')
+        self.assertEqual(result['settlement_amount'], '1234.5')
+        self.assertEqual(result['settlement_date'], '2026-07-09')
+        self.assertEqual(result['settlement_basis'], '合同及竣工结算审核报告')
+        self.assertEqual(result['remark'], '已完成审核')
+
+    def test_settlement_core_fields_allow_pdf_extraction_to_stop_early(self):
+        self.assertTrue(has_settlement_core_fields('结算编号：JS-1\n结算金额：100元'))
+        self.assertFalse(has_settlement_core_fields('结算编号：JS-1\n结算名称：竣工结算'))
+
+    def test_settlement_ai_review_reports_disabled_state(self):
+        with patch(
+            'src.models.contract_settlement_recognizer.load_ai_review_settings',
+            return_value={'enabled': False, 'api_key': ''},
+        ):
+            result = review_settlement_recognition('结算编号：JS-1', {'settlement_no': 'JS-1'})
+        self.assertEqual(result['_ai_review_status'], 'AI复核未启用')
+
+    def test_settlement_ai_review_skips_complete_local_result(self):
+        settings = {'enabled': True, 'api_key': 'configured', 'provider': 'bailian'}
+        recognized = {
+            'settlement_no': 'JS-1', 'settlement_name': '竣工结算',
+            'settlement_amount': '100', 'settlement_date': '2026-07-09',
+            'settlement_basis': '合同及审核报告', 'remark': '已复核',
+        }
+        with patch(
+            'src.models.contract_settlement_recognizer.load_ai_review_settings',
+            return_value=settings,
+        ), patch('src.models.contract_settlement_recognizer.request_chat_completion') as request:
+            result = review_settlement_recognition('完整结算资料', recognized)
+        request.assert_not_called()
+        self.assertEqual(result['_ai_review_status'], '本地识别已满足，无需 AI 复核')
+
+    def test_settlement_recognition_report_uses_settlement_fields(self):
+        recognized, missing = summarize_recognition(
+            {
+                'settlement_no': 'JS-1',
+                'settlement_name': '竣工结算',
+                'settlement_amount': '100',
+                '_ai_review_status': 'AI复核未启用',
+                '_applied_fields': '结算编号、结算名称、结算金额',
+            },
+            SETTLEMENT_RECOGNITION_FIELD_LABELS,
+        )
+        self.assertEqual(
+            recognized,
+            [('结算编号', 'JS-1'), ('结算名称', '竣工结算'), ('结算金额', '100')],
+        )
+        self.assertEqual(missing, ['结算日期', '结算依据', '备注'])
+
+    def test_settlement_recognition_report_has_no_contract_fields(self):
+        _recognized, missing = summarize_recognition(
+            {'contract_no': 'HT-001', 'contract_name': '不应显示的合同字段'},
+            SETTLEMENT_RECOGNITION_FIELD_LABELS,
+        )
+        self.assertNotIn('合同编号', missing)
+        self.assertNotIn('合同名称', missing)
+        self.assertEqual(
+            missing,
+            ['结算编号', '结算名称', '结算金额', '结算日期', '结算依据', '备注'],
+        )
     def test_contract_id_parser(self):
         self.assertEqual(parse_contract_id('HT-001 - Contract | Project (ID:8)'), 8)
         self.assertIsNone(parse_contract_id(''))

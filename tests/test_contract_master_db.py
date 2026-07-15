@@ -316,6 +316,12 @@ class ContractMasterViewLogicTest(unittest.TestCase):
         self.assertIn('- 原始金额: 1000', message)
         self.assertIn('未识别字段：', message)
 
+    def test_recognition_summary_uses_default_contract_field_mapping(self):
+        recognized_labels, missing_labels = summarize_recognition({'contract_no': 'HT-001'})
+
+        self.assertIn(('合同编号', 'HT-001'), recognized_labels)
+        self.assertIn('合同名称', missing_labels)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

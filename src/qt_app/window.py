@@ -331,7 +331,7 @@ class MainWindow(QMainWindow):
         choose.clicked.connect(choose_files)
         dialog.exec()
     def _recognize(self, paths, period_id):
-        self.progress = QProgressDialog('正在识别合同文件…', '', 0, len(paths), self); self.progress.setWindowModality(Qt.WindowModal); self.progress.setCancelButton(None); self.progress.show()
+        self.progress = QProgressDialog('正在识别……', '', 0, len(paths), self); self.progress.setWindowModality(Qt.WindowModal); self.progress.setCancelButton(None); self.progress.show()
         self.thread = QThread(self); self.worker = RecognitionWorker(paths); self.worker.moveToThread(self.thread); self.thread.started.connect(self.worker.run); self.worker.progress.connect(lambda current, total: self.progress.setValue(current)); self.worker.completed.connect(lambda results: self._finish_recognition(results, period_id)); self.worker.completed.connect(self.thread.quit); self.worker.completed.connect(self.worker.deleteLater); self.thread.finished.connect(self.thread.deleteLater); self.thread.start()
     def _finish_recognition(self, results, period_id):
         self.progress.close(); imported = 0; failed = []
