@@ -1,6 +1,7 @@
 """UI-neutral queries for the contract dashboard."""
 
 from src.models.db_manager import db as default_db
+from src.utils.project_period_search import project_period_keyword_matches
 
 
 PERFORMANCE_STATUS_LABELS = {
@@ -24,6 +25,7 @@ def get_dashboard_data(
     project_period_keyword=None,
     performance_status=None,
     settlement_status=None,
+    cost_category=None,
     statistics_scope='project_period',
     database=default_db,
 ):
@@ -37,13 +39,15 @@ def get_dashboard_data(
         period_name=period_name,
         performance_status=performance_status,
         settlement_status=settlement_status,
+        cost_category=cost_category,
     )
     keyword = str(project_period_keyword or '').strip().casefold()
     if keyword:
         rows = [
             row for row in rows
-            if keyword in str(row.get('project_name') or '').casefold()
-            or keyword in str(row.get('period_name') or '').casefold()
+            if project_period_keyword_matches(
+                row.get('project_name'), row.get('period_name'), keyword
+            )
         ]
 
     amount_keys = (

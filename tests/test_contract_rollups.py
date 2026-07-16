@@ -347,6 +347,30 @@ class ContractRollupTest(unittest.TestCase):
         self.assertEqual([row['contract_no'] for row in period_preview['rows']], ['HT-PARTY-003'])
         self.assertEqual(period_preview['rows'][0]['settlement_required_label'], '')
 
+    def test_contract_export_preview_filters_cost_category(self):
+        other_period_id = self.db.execute_write(
+            '''INSERT INTO project_period (project_name, period_name, project_period_code)
+               VALUES (?, ?, ?)''',
+            ('Rollup Project', '成本分期', 'RP-COST'),
+        )
+        self.db.execute_write(
+            'UPDATE contract_master SET cost_category = ? WHERE contract_id = ?',
+            ('营销费用', self.contract_id),
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_master
+               (project_period_id, contract_no, contract_name, contract_amount_origin, cost_category)
+               VALUES (?, ?, ?, ?, ?)''',
+            (other_period_id, 'HT-COST-002', '建安合同', 2000, '建安成本'),
+        )
+
+        preview = self.db.build_contract_export_preview(
+            ['contract_no', 'cost_category'],
+            {'cost_category': '营销费用'},
+        )
+
+        self.assertEqual(preview['rows'], [{'contract_no': 'HT-ROLL-001', 'cost_category': '营销费用'}])
+
     def test_export_statistics_scope_uses_cross_contract_owner_project(self):
         owner_virtual_period = self.db.execute_write(
             '''INSERT INTO project_period

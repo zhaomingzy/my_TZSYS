@@ -6,6 +6,8 @@ import re
 import urllib.error
 import urllib.request
 
+from src.services.credential_store import CredentialStoreError, migrate_legacy_api_key, read_api_key, write_api_key
+
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 SETTINGS_PATH = os.path.join(PROJECT_ROOT, 'data', 'ai_contract_review_settings.json')
@@ -13,7 +15,6 @@ DEFAULT_SETTINGS = {
     'enabled': False,
     'provider': 'bailian',
     'api_key': '',
-    'api_keys': {},
     'model': 'qwen-plus',
     'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
 }
@@ -52,17 +53,33 @@ def load_ai_review_settings():
         saved = {}
     if isinstance(saved, dict):
         settings.update({key: saved[key] for key in DEFAULT_SETTINGS if key in saved})
-    if not isinstance(settings['api_keys'], dict):
-        settings['api_keys'] = {}
-    # Migrate the previous single-key configuration to its selected provider.
-    if settings['api_key'] and not settings['api_keys'].get(settings['provider']):
-        settings['api_keys'][settings['provider']] = settings['api_key']
+    try:
+        migrate_legacy_api_key(settings['provider'])
+    except (CredentialStoreError, OSError):
+        # Existing credentials remain available under the old target if migration cannot finish.
+        pass
+    legacy_keys = saved.get('api_keys') if isinstance(saved.get('api_keys'), dict) else {}
+    legacy_key = str(saved.get('api_key') or legacy_keys.get(settings['provider']) or '').strip()
+    migration_failed = False
+    if legacy_key:
+        try:
+            write_api_key(settings['provider'], legacy_key)
+        except (CredentialStoreError, OSError):
+            migration_failed = True
+            settings['enabled'] = False
+        _write_non_sensitive_settings(settings)
+    environment_key = ''
     if settings['provider'] == 'bailian':
-        settings['api_key'] = os.getenv('DASHSCOPE_API_KEY') or settings['api_keys'].get('bailian', '')
+        environment_key = os.getenv('DASHSCOPE_API_KEY', '')
     elif settings['provider'] == 'agnes':
-        settings['api_key'] = os.getenv('AGNES_API_KEY') or settings['api_keys'].get('agnes', '')
-    else:
-        settings['api_key'] = settings['api_keys'].get(settings['provider'], '')
+        environment_key = os.getenv('AGNES_API_KEY', '')
+    try:
+        stored_key = read_api_key(settings['provider'])
+    except (CredentialStoreError, OSError):
+        stored_key = ''
+        settings['enabled'] = False
+    settings['api_key'] = environment_key or stored_key
+    settings['credential_migration_failed'] = migration_failed
     return settings
 
 
@@ -73,19 +90,24 @@ def save_ai_review_settings(settings):
     saved['provider'] = str(saved['provider']).strip() or DEFAULT_SETTINGS['provider']
     if saved['provider'] not in PROVIDER_PRESETS:
         saved['provider'] = DEFAULT_SETTINGS['provider']
-    saved['api_keys'] = {
-        str(provider): str(api_key).strip()
-        for provider, api_key in dict(saved.get('api_keys') or {}).items()
-        if str(provider).strip()
-    }
-    saved['api_keys'][saved['provider']] = str(saved['api_key']).strip()
-    saved['api_key'] = saved['api_keys'][saved['provider']]
+    api_key = str(settings.get('api_key') or '').strip()
+    if api_key:
+        write_api_key(saved['provider'], api_key)
     saved['model'] = str(saved['model']).strip() or DEFAULT_SETTINGS['model']
     saved['base_url'] = str(saved['base_url']).rstrip('/') or DEFAULT_SETTINGS['base_url']
+    _write_non_sensitive_settings(saved)
+    saved['api_key'] = api_key or read_api_key(saved['provider'])
+    return saved
+
+
+def _write_non_sensitive_settings(settings):
+    saved = {
+        key: settings.get(key, DEFAULT_SETTINGS[key])
+        for key in ('enabled', 'provider', 'model', 'base_url')
+    }
     os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
     with open(SETTINGS_PATH, 'w', encoding='utf-8') as file:
         json.dump(saved, file, ensure_ascii=False, indent=2)
-    return saved
 
 
 def should_ai_review(recognized, review_fields=None, required_fields=None):

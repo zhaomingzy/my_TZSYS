@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 from docx import Document
 
 from src.models.ai_contract_reviewer import review_contract_recognition
+from src.services.app_settings import load_app_settings
 
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -688,6 +689,8 @@ def has_required_recognition_fields(text, required_fields):
 def recognize_contract_file(
     file_path, progress_callback=None, include_source_text=False, review_fields=None, required_fields=None,
 ):
+    if not load_app_settings()['contract_recognition_enabled']:
+        raise ValueError('合同自动识别已在系统设置中关闭')
     if progress_callback:
         progress_callback('正在读取文件')
     required_fields = tuple(required_fields or (

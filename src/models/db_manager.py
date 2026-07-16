@@ -1,10 +1,12 @@
 ﻿import sqlite3
 import os
 from datetime import date
+from src.utils.project_period_search import project_period_keyword_matches
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 DB_PATH = os.path.join(PROJECT_ROOT, 'data', 'ledger.db')
 SCHEMA_PATH = os.path.join(PROJECT_ROOT, 'db_schema.sql')
+COST_CATEGORIES = ('土地成本', '建安成本', '管理费用', '营销费用', '财务费用')
 
 CONTRACT_EXPORT_FIELDS = (
     {
@@ -17,6 +19,12 @@ CONTRACT_EXPORT_FIELDS = (
         'key': 'contract_name',
         'label': '合同名称',
         'expr': 'c.contract_name',
+        'default': True,
+    },
+    {
+        'key': 'cost_category',
+        'label': '成本科目归属',
+        'expr': "COALESCE(c.cost_category, '建安成本')",
         'default': True,
     },
     {
@@ -178,6 +186,7 @@ class DatabaseManager:
         self._migrate_dict_config_if_needed(conn)
         self._ensure_virtual_cross_period_column(conn)
         self._ensure_contract_settlement_required_column(conn)
+        self._ensure_contract_cost_category_column(conn)
         deleted_attachment_paths = self._ensure_contract_settlement_type_column(conn)
         self._ensure_contract_ocr_review_status_column(conn)
         self._ensure_contract_change_type_column(conn)
@@ -213,6 +222,17 @@ class DatabaseManager:
         columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
         if 'settlement_required' not in columns:
             conn.execute('ALTER TABLE contract_master ADD COLUMN settlement_required INTEGER')
+
+    def _ensure_contract_cost_category_column(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_master'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
+        if 'cost_category' not in columns:
+            conn.execute("ALTER TABLE contract_master ADD COLUMN cost_category TEXT NOT NULL DEFAULT '建安成本'")
+        conn.execute("UPDATE contract_master SET cost_category = '建安成本' WHERE cost_category IS NULL OR TRIM(cost_category) = ''")
 
     def _ensure_contract_settlement_type_column(self, conn):
         """Migrate legacy settlements once, retaining only the latest final settlement."""
@@ -804,6 +824,7 @@ class DatabaseManager:
         period_name=None,
         performance_status=None,
         settlement_status=None,
+        cost_category=None,
     ):
         """Return normalized contract rows for contract- or project-period statistics."""
         self.refresh_contract_rollups()
@@ -824,6 +845,7 @@ class DatabaseManager:
 
         add_filter('c.performance_status', performance_status, int)
         add_filter('c.settlement_status', settlement_status, int)
+        add_filter("COALESCE(c.cost_category, '建安成本')", cost_category)
         contract_where = (' AND ' + ' AND '.join(filters)) if filters else ''
 
         project_filters = []
@@ -852,6 +874,7 @@ class DatabaseManager:
                 f'''SELECT c.contract_id, c.contract_no, c.contract_name, c.project_period_id,
                            p.project_name, p.period_name,
                            c.contract_amount_origin, c.contract_amount_dynamic,
+                           COALESCE(c.cost_category, '建安成本') AS cost_category,
                            c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
                            c.performance_status, c.settlement_required, c.settlement_status,
                            c.contract_party_a, c.contract_party_b, c.sign_date,
@@ -880,6 +903,7 @@ class DatabaseManager:
             f'''SELECT c.contract_id, c.contract_no, c.contract_name, c.project_period_id,
                        p.project_name, p.period_name,
                        c.contract_amount_origin, c.contract_amount_dynamic,
+                       COALESCE(c.cost_category, '建安成本') AS cost_category,
                        c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
                        c.performance_status, c.settlement_required, c.settlement_status,
                        c.contract_party_a, c.contract_party_b, c.sign_date,
@@ -905,6 +929,7 @@ class DatabaseManager:
         cross_rows = self.execute_query(
             f'''SELECT c.contract_id, c.contract_no, c.contract_name,
                        a.project_period_id, p.project_name, p.period_name,
+                       COALESCE(c.cost_category, '建安成本') AS cost_category,
                        a.allocated_origin_amount AS contract_amount_origin,
                        a.allocated_dynamic_amount AS contract_amount_dynamic,
                        a.allocated_settlement_amount AS settlement_amount,
@@ -1131,6 +1156,11 @@ class DatabaseManager:
             like = f'%{project_keyword}%'
             params.extend([like, like])
 
+        cost_category = str(filters.get('cost_category') or '').strip()
+        if cost_category:
+            where_parts.append("COALESCE(c.cost_category, '建安成本') = ?")
+            params.append(cost_category)
+
         project_name = str(filters.get('project_name') or '').strip()
         if project_name:
             where_parts.append('p.project_name = ?')
@@ -1203,9 +1233,11 @@ class DatabaseManager:
                     f'{row.get("contract_no", "")} {row.get("contract_name", "")}'.lower()
                 ):
                     continue
-                if project_keyword and project_keyword.lower() not in (
-                    f'{row.get("project_name", "")} {row.get("period_name", "")}'.lower()
+                if project_keyword and not project_period_keyword_matches(
+                    row.get('project_name'), row.get('period_name'), project_keyword
                 ):
+                    continue
+                if cost_category and (row.get('cost_category') or '建安成本') != cost_category:
                     continue
                 if project_name and row.get('project_name') != project_name:
                     continue

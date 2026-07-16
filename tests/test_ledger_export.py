@@ -179,6 +179,21 @@ class LedgerExportTest(unittest.TestCase):
         self.assertEqual(sheet.column_dimensions['B'].width, 75)
         self.assertGreater(sheet.row_dimensions[3].height, 22)
 
+    def test_excel_amount_columns_fit_formatted_currency_values(self):
+        excel_path = os.path.join(self.temp_dir.name, 'amount_width_test.xlsx')
+        export_rows_to_excel(
+            excel_path,
+            '金额测试',
+            [{'amount': -987654321012345.67}],
+            (ExportColumn('amount', '动态合同金额', 'number'),),
+        )
+
+        sheet = load_workbook(excel_path).active
+        self.assertEqual(sheet['A3'].number_format, '¥#,##0.00')
+        self.assertEqual(sheet['A3'].alignment.horizontal, 'right')
+        self.assertFalse(sheet['A3'].alignment.wrap_text)
+        self.assertGreaterEqual(sheet.column_dimensions['A'].width, 27)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

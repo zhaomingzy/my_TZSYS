@@ -23,6 +23,7 @@ PAYMENT_STATUS_LABELS = {value: key for key, value in PAYMENT_STATUS.items()}
 
 LIST_COLUMNS = (
     'payment_application_id',
+    'cost_category',
     'contract_no',
     'contract_name',
     'project_period',
@@ -39,6 +40,7 @@ LIST_COLUMNS = (
 )
 LIST_HEADERS = (
     'ID',
+    '成本科目归属',
     '合同编号',
     '合同名称',
     '项目分期',
@@ -377,7 +379,7 @@ def get_payment_rows(database):
                    + COALESCE(pay.current_confirmed_output_amount, 0) AS cumulative_confirmed_output_amount,
                pay.payment_date, pay.payment_method, pay.payment_status,
                pay.file_id, pay.remark, pay.created_at, pay.updated_at,
-               c.contract_no, c.contract_name, c.contract_amount_dynamic,
+               c.contract_no, c.contract_name, COALESCE(c.cost_category, '建安成本') AS cost_category, c.contract_amount_dynamic,
                p.project_name, p.period_name, p.project_period_code
         FROM contract_payment pay
         JOIN contract_master c ON c.contract_id = pay.contract_id
@@ -406,7 +408,7 @@ def get_payment_detail(database, payment_application_id):
                pay.current_confirmed_output_amount,
                pay.payment_date, pay.payment_method, pay.payment_status,
                pay.file_id, pay.remark, pay.created_at, pay.updated_at,
-               c.contract_no, c.contract_name,
+               c.contract_no, c.contract_name, COALESCE(c.cost_category, '建安成本') AS cost_category,
                c.contract_amount_origin, c.contract_amount_dynamic,
                COALESCE(pay.before_payment_paid_amount, 0)
                    + COALESCE(pay.current_application_amount, 0) AS contract_paid_amount,
@@ -1036,7 +1038,7 @@ class ContractPaymentView:
                 ('付款批次/期次', 'payment_batch_no'), ('合同名称', 'contract_name'),
                 ('合同编号', 'contract_no'), ('合同原始金额', 'contract_amount_origin'),
                 ('合同动态金额', 'contract_amount_dynamic'), ('付款日期', 'payment_date'),
-                ('项目分期', 'project_period'),
+                ('项目分期', 'project_period'), ('成本科目归属', 'cost_category'),
             ]),
             ('双口径金额', [
                 ('付款前累计确认产值', 'before_payment_confirmed_output_amount'),

@@ -59,30 +59,60 @@ def apply_app_style(root):
     """Configure the restrained, data-first visual language used by every view."""
     root.configure(background=COLORS['canvas'])
     style = ttk.Style(root)
-    try:
-        style.theme_use('clam')
-    except Exception:
-        pass
+    # ``main`` initializes ttkbootstrap's Cosmo theme.  Preserve it and layer
+    # the application's established styles on top so non-dashboard views keep
+    # their current visual language.  Tests and direct view construction still
+    # receive the deterministic clam fallback.
+    if style.theme_use() != 'cosmo':
+        try:
+            style.theme_use('clam')
+        except Exception:
+            pass
 
     style.configure('.', font=FONT, foreground=COLORS['text'])
     style.configure('TFrame', background=COLORS['canvas'])
     style.configure('Surface.TFrame', background=COLORS['surface'])
     style.configure('Toolbar.TFrame', background=COLORS['header'])
     style.configure('Nav.TFrame', background=COLORS['surface'])
+    style.configure(
+        'DashboardFilter.TFrame',
+        background='#FBFCFE',
+        bordercolor='#DCE4EE',
+        borderwidth=1,
+        relief='solid',
+    )
+    style.configure('DashboardFilterBody.TFrame', background='#FBFCFE')
 
     style.configure('TLabel', background=COLORS['canvas'], foreground=COLORS['text'])
     style.configure('Toolbar.TLabel', background=COLORS['header'], foreground=COLORS['header_text'])
     style.configure('AppTitle.TLabel', background=COLORS['header'], foreground=COLORS['header_text'], font=('Segoe UI Semibold', 17))
     style.configure('AppSubtitle.TLabel', background=COLORS['header'], foreground=COLORS['muted'], font=('Segoe UI', 9))
     style.configure('PageTitle.TLabel', background=COLORS['canvas'], foreground=COLORS['text'], font=('Segoe UI Semibold', 18))
+    style.configure(
+        'DashboardPageTitle.TLabel', background=COLORS['primary'], foreground='#FFFFFF',
+        font=('Segoe UI Semibold', 18), padding=(14, 6),
+    )
     style.configure('PageHint.TLabel', background=COLORS['canvas'], foreground=COLORS['muted'], font=('Segoe UI', 9))
-    style.configure('NavTitle.TLabel', background=COLORS['surface'], foreground=COLORS['muted'], font=('Segoe UI Semibold', 9))
+    style.configure('NavSectionHeader.TFrame', background='#FF8A1F')
+    style.configure('NavSectionAccent.TFrame', background='#FFFFFF')
+    style.configure(
+        'NavSectionTitle.TLabel', background='#FF8A1F', foreground='#FFFFFF',
+        font=('Segoe UI Semibold', 17), padding=(0, 6),
+    )
     style.configure('Surface.TLabel', background=COLORS['surface'], foreground=COLORS['text'])
+    style.configure('DashboardFilter.TLabel', background='#FBFCFE', foreground='#47566A')
+    style.configure(
+        'DashboardFilterTitle.TLabel',
+        background='#FBFCFE',
+        foreground='#17365D',
+        font=('Segoe UI Semibold', 10),
+    )
     style.configure('Metric.TFrame', background=COLORS['surface'], borderwidth=1, relief='solid')
     style.configure('MetricTitle.TLabel', background=COLORS['surface'], foreground=COLORS['muted'], font=('Segoe UI', 9))
     style.configure('MetricValue.TLabel', background=COLORS['surface'], foreground=COLORS['text'], font=('Segoe UI Semibold', 14))
 
     style.configure('TLabelframe', background=COLORS['surface'], bordercolor='#E5E5EA', relief='flat', borderwidth=1)
+    style.configure('SearchTarget.TLabelframe', background=COLORS['surface'], bordercolor='#007AFF', relief='solid', borderwidth=2)
     style.configure('TLabelframe.Label', background=COLORS['surface'], foreground=COLORS['primary'], font=FONT_BOLD)
 
     style.configure('TEntry', fieldbackground=COLORS['field'], bordercolor=COLORS['field'], padding=(9, 6))
@@ -148,10 +178,22 @@ def apply_app_style(root):
     )
 
 
-def apply_action_button_hierarchy(container):
+def apply_action_button_hierarchy(container, _visited=None):
     """Assign consistent visual priority without changing each view's commands."""
-    for child in container.winfo_children():
-        if isinstance(child, ttk.Button):
+    if _visited is None:
+        _visited = set()
+    widget_path = str(container)
+    if widget_path in _visited:
+        return
+    _visited.add(widget_path)
+    if container.__class__.__module__.startswith('tkinterweb'):
+        return
+    try:
+        children = container.winfo_children()
+    except tk.TclError:
+        return
+    for child in children:
+        if isinstance(child, ttk.Button) and not getattr(child, '_preserve_action_style', False):
             label = child.cget('text')
             if label in {'保存', '上传'}:
                 child.configure(style='Primary.TButton')
@@ -161,7 +203,7 @@ def apply_action_button_hierarchy(container):
                 child.configure(style='Accent.TButton')
             elif label in {'新增', '编辑', '刷新'} or label.startswith('补齐') or label.startswith('新增分摊') or label.startswith('编辑分摊'):
                 child.configure(style='Secondary.TButton')
-        apply_action_button_hierarchy(child)
+        apply_action_button_hierarchy(child, _visited)
 
 
 def add_horizontal_scrollbar(container, tree, auto_hide=False):

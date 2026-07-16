@@ -1,6 +1,7 @@
 import unittest
 import os
 import tempfile
+import json
 from unittest.mock import patch
 
 from src.models.ai_contract_reviewer import (
@@ -97,22 +98,43 @@ class AiContractReviewerTest(unittest.TestCase):
         with patch('src.models.ai_contract_reviewer.request_chat_completion', return_value={'model': 'agnes-2.0-flash'}):
             self.assertEqual(test_ai_review_connection(settings), 'agnes-2.0-flash')
 
-    def test_provider_api_keys_are_stored_separately(self):
+    def test_provider_api_keys_are_stored_in_credential_store_not_json(self):
         with tempfile.TemporaryDirectory() as directory:
             settings_path = os.path.join(directory, 'settings.json')
-            with patch('src.models.ai_contract_reviewer.SETTINGS_PATH', settings_path):
+            secrets = {}
+            def write_secret(provider, value): secrets[provider] = value
+            def read_secret(provider): return secrets.get(provider, '')
+            with patch('src.models.ai_contract_reviewer.SETTINGS_PATH', settings_path), \
+                 patch('src.models.ai_contract_reviewer.write_api_key', side_effect=write_secret), \
+                 patch('src.models.ai_contract_reviewer.read_api_key', side_effect=read_secret):
                 save_ai_review_settings({
                     'provider': 'bailian', 'api_key': 'bailian-key',
-                    'api_keys': {'agnes': 'agnes-key'},
                 })
                 bailian = load_ai_review_settings()
                 save_ai_review_settings({
-                    **bailian, 'provider': 'agnes', 'api_key': bailian['api_keys']['agnes'],
+                    **bailian, 'provider': 'agnes', 'api_key': 'agnes-key',
                 })
                 agnes = load_ai_review_settings()
-
             self.assertEqual(agnes['api_key'], 'agnes-key')
-            self.assertEqual(agnes['api_keys']['bailian'], 'bailian-key')
+            self.assertEqual(secrets['bailian'], 'bailian-key')
+            with open(settings_path, encoding='utf-8') as file:
+                serialized = json.load(file)
+            self.assertNotIn('api_key', serialized)
+            self.assertNotIn('api_keys', serialized)
+
+    def test_legacy_key_migrates_and_is_removed_from_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings_path = os.path.join(directory, 'settings.json')
+            with open(settings_path, 'w', encoding='utf-8') as file:
+                json.dump({'enabled': True, 'provider': 'bailian', 'api_key': 'legacy-key'}, file)
+            secrets = {}
+            with patch('src.models.ai_contract_reviewer.SETTINGS_PATH', settings_path), \
+                 patch('src.models.ai_contract_reviewer.write_api_key', side_effect=lambda p, v: secrets.update({p: v})), \
+                 patch('src.models.ai_contract_reviewer.read_api_key', side_effect=lambda p: secrets.get(p, '')):
+                loaded = load_ai_review_settings()
+            self.assertEqual(loaded['api_key'], 'legacy-key')
+            with open(settings_path, encoding='utf-8') as file:
+                self.assertNotIn('api_key', json.load(file))
 
 
 if __name__ == '__main__':

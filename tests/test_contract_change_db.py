@@ -17,6 +17,7 @@ from src.views.contract_change_view import (
     EFFECTIVE_STATUS,
     NEUTRAL_CHANGE_FIELD_LABELS,
     calculate_contract_change_total,
+    change_list_values,
     delete_contract_change,
     get_contract_change_detail,
     get_contract_change_rows,
@@ -129,6 +130,7 @@ class ContractChangeDbTest(unittest.TestCase):
         rows = get_contract_change_rows(self.db)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['contract_no'], 'HT-CHANGE-001')
+        self.assertEqual(change_list_values(rows[0])['cost_category'], '建安成本')
 
         delete_contract_change(self.db, change_id)
         self.assertIsNone(self.get_change(change_id))

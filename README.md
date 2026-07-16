@@ -1,13 +1,13 @@
-# 综合台账管理系统
+﻿# 地产成本台账管理系统
 
-这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目综合台账数据。当前版本围绕合同主档、项目分期、附件、跨期分摊、补充合同、变更签证、结算、产值付款、搜索和导出建立了本地数据结构和桌面操作界面。
+这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目地产成本台账数据。当前版本围绕合同主档、项目分期、附件、跨期分摊、补充合同、变更签证、结算、产值付款、搜索和导出建立了本地数据结构和桌面操作界面。
 
 ## 运行方式
 
 推荐在 Windows 环境双击项目根目录中的快捷方式：
 
 ```text
-综合台账管理系统.lnk
+地产成本台账管理系统.lnk
 ```
 
 快捷方式通过 `pythonw.exe` 启动正式 Tkinter 界面，不显示控制台窗口。
@@ -43,7 +43,7 @@ python main_qt.py
 .
 ├── main.py                         应用入口
 ├── run.bat                         Windows 控制台调试脚本
-├── 综合台账管理系统.lnk              Windows 无控制台启动快捷方式
+├── 地产成本台账管理系统.lnk            Windows 无控制台启动快捷方式
 ├── db_schema.sql                   SQLite 建表和初始化字典脚本
 ├── data/                           本地数据库和上传文件目录
 ├── scripts/
@@ -105,7 +105,7 @@ python -m compileall -q main.py src scripts tests
 当前仓库未强制依赖 PyInstaller，且网络受限环境下不要主动安装依赖。若本机已经安装 PyInstaller，可在项目根目录尝试：
 
 ```bat
-pyinstaller --noconfirm --windowed --name 综合台账管理系统 --add-data "db_schema.sql;." main.py
+pyinstaller --noconfirm --windowed --name 地产成本台账管理系统 --add-data "db_schema.sql;." main.py
 ```
 
 打包后需要重点验证：

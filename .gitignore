@@ -48,6 +48,8 @@ data/ai_contract_review_settings.json
 !data/.gitkeep
 data/demo_attachments/*
 *.docx
+*.xlsx
+data/app_settings.json
 
 # Test / coverage
 .pytest_cache/

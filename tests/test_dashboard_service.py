@@ -201,6 +201,12 @@ class DashboardServiceTest(unittest.TestCase):
         )
         self.assertEqual([row['contract_no'] for row in period_match['contracts']], ['HT-D'])
 
+        full_period_match = get_dashboard_data(
+            project_period_keyword='项目甲 / 二期',
+            database=self.db,
+        )
+        self.assertEqual([row['contract_no'] for row in full_period_match['contracts']], ['HT-D'])
+
         no_match = get_dashboard_data(
             project_period_keyword='不存在的项目',
             database=self.db,

@@ -80,6 +80,14 @@ class ContractRecognizerTest(unittest.TestCase):
         self.assertIn('正在解析识别字段', stages)
         self.assertIn('正在生成识别结果', stages)
 
+    def test_recognition_can_be_disabled_in_app_settings(self):
+        with patch(
+            'src.models.contract_recognizer.load_app_settings',
+            return_value={'contract_recognition_enabled': False},
+        ):
+            with self.assertRaisesRegex(ValueError, '系统设置中关闭'):
+                recognize_contract_file('contract.docx')
+
     def test_recognize_cover_style_construction_contract(self):
         text = '''
         华侨城·纯水岸项目施工（I标段）

@@ -25,7 +25,7 @@ def show_startup_error(log_path):
         error_root = tk.Tk()
         error_root.withdraw()
         messagebox.showerror(
-            '综合台账管理系统启动失败',
+            '地产成本台账管理系统启动失败',
             f'程序启动时发生错误。\n\n错误日志：\n{log_path}',
             parent=error_root,
         )
@@ -37,13 +37,14 @@ def show_startup_error(log_path):
 
 def main():
     import tkinter as tk
-    from tkinter import ttk
+    import ttkbootstrap as ttkb
     from src.views.main_window import MainWindow
 
     root = tk.Tk()
     root.resizable(True, True)
-    style = ttk.Style()
-    style.theme_use('clam')
+    # Keep the existing Tk root and startup flow while letting ttkbootstrap
+    # provide modern widget elements and semantic dashboard styles.
+    ttkb.Style(theme='cosmo')
     app = MainWindow(root)
     app.run()
 

@@ -25,6 +25,8 @@ from src.models.contract_recognizer import (
     recognized_to_contract_row,
 )
 from src.models.db_manager import db
+from src.services.app_settings import load_app_settings
+from src.services.credential_store import CredentialStoreError, read_api_key
 from src.services.contract_deletion_service import (
     cascade_delete_contracts,
     dependency_summary_lines,
@@ -37,6 +39,7 @@ from src.views.ui_theme import TickCheckbutton, add_horizontal_scrollbar, autofi
 
 PERFORMANCE_STATUS = {'履行中': 0, '履约结束': 1, '违约结束': 2, '已终止': 3}
 SETTLEMENT_STATUS = {'未结算': 0, '结算中': 1, '已结算': 2, '无需结算': 3}
+COST_CATEGORIES = ('土地成本', '建安成本', '管理费用', '营销费用', '财务费用')
 PERFORMANCE_STATUS_LABELS = {value: key for key, value in PERFORMANCE_STATUS.items()}
 SETTLEMENT_STATUS_LABELS = {value: key for key, value in SETTLEMENT_STATUS.items()}
 CONTRACT_MANUAL_ENTRY_STYLE = 'ContractManual.TEntry'
@@ -550,9 +553,7 @@ class AiReviewSettingsDialog:
 
         self.enabled_var = tk.BooleanVar(value=settings['enabled'])
         self.provider_var = tk.StringVar(value=settings['provider'])
-        self.api_key_var = tk.StringVar(value=settings['api_key'])
-        self.api_keys = dict(settings.get('api_keys') or {})
-        self.api_keys[settings['provider']] = settings['api_key']
+        self.api_key_var = tk.StringVar(value='')
         self.active_provider = settings['provider']
         self.model_var = tk.StringVar(value=settings['model'])
         self.base_url_var = tk.StringVar(value=settings['base_url'])
@@ -593,7 +594,7 @@ class AiReviewSettingsDialog:
         self.base_url_entry.grid(row=4, column=1, sticky=tk.EW, pady=4)
         ttk.Label(
             frame,
-            text='仅在字段缺失、乱码或低置信度时调用；API Key 仅保存在本机配置文件。',
+            text='仅在字段缺失、乱码或低置信度时调用；API Key 保存在 Windows 凭据库。留空沿用已有凭据。',
             wraplength=420,
             justify=tk.LEFT,
         ).grid(row=5, column=0, columnspan=2, sticky=tk.W, pady=(8, 12))
@@ -613,10 +614,9 @@ class AiReviewSettingsDialog:
         return self.provider_combo.get().split(' | ', 1)[0]
 
     def on_provider_changed(self, _event=None):
-        self.api_keys[self.active_provider] = self.api_key_var.get().strip()
         provider = self.selected_provider()
         self.active_provider = provider
-        self.api_key_var.set(self.api_keys.get(provider, ''))
+        self.api_key_var.set('')
         self.apply_provider_preset(provider)
 
     def apply_provider_preset(self, provider, preserve_values=False):
@@ -640,12 +640,16 @@ class AiReviewSettingsDialog:
 
     def build_settings(self):
         provider = self.selected_provider()
-        self.api_keys[provider] = self.api_key_var.get().strip()
+        api_key = self.api_key_var.get().strip()
+        if not api_key:
+            try:
+                api_key = read_api_key(provider)
+            except CredentialStoreError:
+                api_key = ''
         return {
             'enabled': self.enabled_var.get(),
             'provider': provider,
-            'api_key': self.api_key_var.get().strip(),
-            'api_keys': self.api_keys,
+            'api_key': api_key,
             'model': self.model_var.get().strip(),
             'base_url': self.base_url_var.get().strip(),
         }
@@ -736,6 +740,13 @@ class ContractEntryDialog:
         self.period_combo = ttk.Combobox(form, width=20, state='readonly', style=CONTRACT_MANUAL_COMBO_STYLE)
         self.period_combo.grid(row=3, column=3, sticky=tk.EW, padx=4, pady=4)
         self.load_periods()
+
+        ttk.Label(form, text='成本科目归属:').grid(row=5, column=0, sticky=tk.E, padx=4, pady=4)
+        self.cost_category_combo = ttk.Combobox(
+            form, values=COST_CATEGORIES, width=20, state='readonly', style=CONTRACT_MANUAL_COMBO_STYLE,
+        )
+        self.cost_category_combo.grid(row=5, column=1, sticky=tk.EW, padx=4, pady=4)
+        self.cost_category_combo.set('建安成本')
 
         self.cross_var = tk.StringVar(value='否')
         cross_frame = ttk.Frame(form)
@@ -889,6 +900,7 @@ class ContractEntryDialog:
         self.performance_combo.set(PERFORMANCE_STATUS_LABELS.get(row['performance_status'], '履行中'))
         self.settlement_required_combo.set({1: '是', 0: '否'}.get(row['settlement_required'], ''))
         self.settlement_combo.set(SETTLEMENT_STATUS_LABELS.get(row['settlement_status'], '未结算'))
+        self.cost_category_combo.set(row['cost_category'] or '建安成本')
         if row['is_cross_period']:
             period = db.get_project_period(row['project_period_id'])
             if period:
@@ -1082,11 +1094,12 @@ class ContractEntryDialog:
                 self.get_field_value('付款方式'),
                 period_id,
             )
+            params = params[:8] + (self.cost_category_combo.get() or '建安成本',) + params[8:]
             if self.contract_id:
                 db.execute_write(
                     '''UPDATE contract_master
                        SET contract_no=?, contract_name=?, contract_party_a=?, contract_party_b=?,
-                           sign_date=?, start_date=?, end_date=?, contract_amount_origin=?,
+                           sign_date=?, start_date=?, end_date=?, contract_amount_origin=?, cost_category=?,
                            is_cross_period=?, performance_status=?, settlement_required=?, settlement_status=?,
                            payment_method_desc=?, project_period_id=?, updated_at=CURRENT_TIMESTAMP
                        WHERE contract_id=?''',
@@ -1097,9 +1110,9 @@ class ContractEntryDialog:
                 contract_id = db.execute_write(
                     '''INSERT INTO contract_master
                        (contract_no, contract_name, contract_party_a, contract_party_b, sign_date,
-                        start_date, end_date, contract_amount_origin, is_cross_period,
+                        start_date, end_date, contract_amount_origin, cost_category, is_cross_period,
                         performance_status, settlement_required, settlement_status, payment_method_desc, project_period_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                     params,
                 )
 
@@ -1256,12 +1269,12 @@ class ContractMasterView:
         list_frame.pack(fill=tk.BOTH, expand=True)
         self.contract_columns = (
             'contract_id', 'contract_no', 'contract_name', 'contract_party_b', 'project_period',
-            'sign_date', 'contract_amount_origin', 'contract_amount_dynamic',
+            'cost_category', 'sign_date', 'contract_amount_origin', 'contract_amount_dynamic',
             'performance_status', 'created_at', 'updated_at', 'review_marker',
         )
         self.columns = ('selected',) + self.contract_columns
         self.headers = (
-            '选择', 'ID', '合同编号', '合同名称', '乙方单位', '项目分期', '签约日期', '原始金额(万元)',
+            '选择', 'ID', '合同编号', '合同名称', '乙方单位', '项目分期', '成本科目归属', '签约日期', '原始金额(万元)',
             '动态金额(万元)', '履约状态', '创建时间', '更新时间', '提示',
         )
         self.tree = ttk.Treeview(list_frame, columns=self.columns, show='headings', height=12, style='Contract.Treeview')
@@ -1303,7 +1316,7 @@ class ContractMasterView:
         sections = [
             ('基础信息', [
                 ('合同名称', 'contract_name'), ('项目名称', 'project_name'), ('项目分期', 'period_name'),
-                ('分期编码', 'project_period_code'), ('合同编号', 'contract_no'), ('是否跨期', 'is_cross_period_label'),
+                ('分期编码', 'project_period_code'), ('合同编号', 'contract_no'), ('成本科目归属', 'cost_category'), ('是否跨期', 'is_cross_period_label'),
                 ('甲方单位', 'contract_party_a'), ('乙方单位', 'contract_party_b'), ('签约日期', 'sign_date'),
                 ('履约开始', 'start_date'), ('履约结束', 'end_date'), ('履约状态', 'performance_status_label'),
                 ('是否需结算', 'settlement_required_label'), ('结算状态', 'settlement_status_label'),
@@ -1456,6 +1469,7 @@ class ContractMasterView:
                       COALESCE(p.project_name, '') AS project_name,
                       COALESCE(p.period_name, '') AS period_name,
                       COALESCE(p.project_name, '') || CASE WHEN COALESCE(p.period_name, '') = '' THEN '' ELSE ' / ' || p.period_name END AS project_period,
+                      COALESCE(c.cost_category, '建安成本') AS cost_category,
                       c.sign_date, c.contract_amount_origin, c.contract_amount_dynamic,
                       CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束'
                         WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END AS performance_status,
@@ -1778,13 +1792,19 @@ class ContractMasterView:
 
     def create_contract_from_recognition(self, file_path, recognized, period_id):
         row = recognized_to_contract_row(recognized, fallback_name=file_path)
+        app_settings = load_app_settings()
+        confidence = float(row.get('recognition_confidence') or 0)
+        pending_review = (
+            app_settings['require_manual_ocr_review']
+            or (app_settings['warn_low_confidence'] and confidence < 0.75)
+        )
         row['contract_no'] = resolve_batch_contract_no(recognized)
         duplicates = db.find_contracts_by_name(row['contract_name'])
         if duplicates:
             raise ValueError(f"合同名称已存在，未重复导入：{row['contract_name']}")
         contract_id = db.execute_write(
             '''INSERT INTO contract_master
-               (contract_no, contract_name, contract_party_a, contract_party_b, sign_date,
+               (contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date,
                 start_date, end_date, contract_amount_origin, is_cross_period, performance_status,
                 settlement_required, settlement_status, payment_method_desc, recognition_status, recognition_confidence,
                 ocr_review_status, data_source, project_period_id)
@@ -1792,13 +1812,14 @@ class ContractMasterView:
             (
                 row['contract_no'],
                 row['contract_name'],
+                '建安成本',
                 row['contract_party_a'],
                 row['contract_party_b'],
                 row['sign_date'],
                 row['start_date'],
                 row['end_date'],
                 parse_contract_amount_origin(row['contract_amount_origin']),
-                0,
+                0 if pending_review else 1,
                 0,
                 None,
                 0,

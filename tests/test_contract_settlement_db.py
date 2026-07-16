@@ -83,6 +83,10 @@ class ContractSettlementDbTest(unittest.TestCase):
             )
 
     def test_settlement_insert_update_delete(self):
+        self.db.execute_write(
+            'UPDATE contract_master SET cost_category = ? WHERE contract_id = ?',
+            ('营销费用', self.contract_id),
+        )
         settlement_id = save_settlement(
             self.db,
             {
@@ -136,6 +140,7 @@ class ContractSettlementDbTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['contract_no'], 'HT-SET-001')
         self.assertEqual(rows[0]['project_name'], 'Project Alpha')
+        self.assertEqual(rows[0]['cost_category'], '营销费用')
 
         delete_settlement(self.db, settlement_id)
         self.assertIsNone(self.get_settlement(settlement_id))

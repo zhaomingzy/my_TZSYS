@@ -1,5 +1,5 @@
 ﻿-- ============================================================
--- 综合台账管理系统 - SQLite 数据库 Schema
+-- 地产成本台账管理系统 - SQLite 数据库 Schema
 -- 版本: 1.0
 -- 日期: 2026-07-06
 -- 说明: 合同主档 + 项目分期台账 + 6类业务台账
@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS contract_master (
     project_period_id         INTEGER NOT NULL,
     contract_no               TEXT    NOT NULL,
     contract_name             TEXT    NOT NULL,
+    cost_category             TEXT    NOT NULL DEFAULT '建安成本',
     is_cross_period           INTEGER DEFAULT 0,  -- 0=非跨期, 1=跨期
     contract_amount_origin    DECIMAL(18,2),
     contract_amount_dynamic   DECIMAL(18,2) DEFAULT 0,  -- 自动计算

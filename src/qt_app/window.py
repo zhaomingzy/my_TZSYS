@@ -291,10 +291,10 @@ class DashboardPage(QWidget):
 
 class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__(); self.setWindowTitle('综合台账管理系统 · PySide6 原型'); self.resize(1400, 800); self.setMinimumSize(1100, 680); self._build()
+        super().__init__(); self.setWindowTitle('地产成本台账管理系统 · PySide6 原型'); self.resize(1400, 800); self.setMinimumSize(1100, 680); self._build()
     def _build(self):
         root = QWidget(objectName='canvas'); self.setCentralWidget(root); layout = QHBoxLayout(root); layout.setContentsMargins(16, 16, 16, 16); layout.setSpacing(14)
-        sidebar = QFrame(objectName='sidebar'); sidebar.setFixedWidth(190); side = QVBoxLayout(sidebar); side.setContentsMargins(10, 14, 10, 14); side.addWidget(QLabel('综合台账', objectName='appTitle')); side.addWidget(QLabel('PySide6 原型', objectName='muted')); side.addSpacing(10); side.addWidget(QLabel('工作空间', objectName='sidebarCaption'))
+        sidebar = QFrame(objectName='sidebar'); sidebar.setFixedWidth(190); side = QVBoxLayout(sidebar); side.setContentsMargins(10, 14, 10, 14); side.addWidget(QLabel('地产成本台账', objectName='appTitle')); side.addWidget(QLabel('PySide6 原型', objectName='muted')); side.addSpacing(10); side.addWidget(QLabel('工作空间', objectName='sidebarCaption'))
         self.nav = []; names = [('数据概览', 'dashboard'), ('合同台账', 'contracts'), ('项目分期', 'period'), ('非跨期台账', 'noncross'), ('跨期台账', 'cross'), ('补充合同', 'supplement'), ('变更签证', 'change'), ('结算台账', 'settlement'), ('产值付款', 'payment'), ('导出中心', 'export')]
         side.addSpacing(12)
         icons = {

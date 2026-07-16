@@ -165,6 +165,7 @@ def get_contract_options(database):
             c.project_period_id,
             c.contract_no,
             c.contract_name,
+            COALESCE(c.cost_category, '建安成本') AS cost_category,
             p.project_name,
             p.period_name,
             p.project_period_code
@@ -329,6 +330,7 @@ def get_contract_supplements(database):
                 WHEN 3 THEN '工期调整' WHEN 9 THEN '其他' ELSE '' END AS supplement_type_label,
             c.contract_no,
             c.contract_name,
+            COALESCE(c.cost_category, '建安成本') AS cost_category,
             c.contract_amount_origin,
             c.contract_amount_dynamic,
             p.project_name,
@@ -797,7 +799,7 @@ class ContractSupplementView:
         list_frame.pack(fill=tk.BOTH, expand=True)
 
         self.supplement_columns = (
-            'supplement_id', 'supplement_no', 'supplement_name', 'contract_no',
+            'supplement_id', 'cost_category', 'supplement_no', 'supplement_name', 'contract_no',
             'contract_name', 'project_period', 'supplement_type', 'supplement_amount',
             'sign_date', 'effective_date', 'affects_origin_amount',
             'file_id', 'created_at', 'updated_at',
@@ -809,6 +811,7 @@ class ContractSupplementView:
             '签订日期', '生效日期', '影响原金额',
             '附件ID', '创建时间', '更新时间',
         )
+        self.headers = self.headers[:2] + ('成本科目归属',) + self.headers[2:]
         self.tree = ttk.Treeview(
             list_frame,
             columns=self.columns,
@@ -849,7 +852,7 @@ class ContractSupplementView:
                 ('原合同编号', 'contract_no'), ('原合同名称', 'contract_name'), ('项目分期', 'project_period'),
                 ('签订日期', 'sign_date'), ('生效日期', 'effective_date'),
                 ('状态', 'status_label'), ('是否影响原金额', 'affects_origin_amount_label'),
-                ('附件编号', 'file_id'), ('附件名称', 'file_name'),
+                ('附件编号', 'file_id'), ('附件名称', 'file_name'), ('成本科目归属', 'cost_category'),
             ]),
             ('金额汇总', [
                 ('补充金额', 'supplement_amount'), ('原合同原始金额', 'contract_amount_origin'), ('原合同动态金额', 'contract_amount_dynamic'),

@@ -1,7 +1,7 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from src.models.db_manager import db
+from src.models.db_manager import COST_CATEGORIES, db
 from src.views.date_picker import DatePickerEntry
 from src.views.ledger_export import ExportColumn, export_rows_to_excel
 from src.views.ui_theme import TickCheckbutton, autofit_treeview_columns
@@ -80,11 +80,15 @@ class ExportCenterView:
         self.statistics_scope_combo.grid(row=0, column=1, sticky=tk.W, padx=4, pady=4)
         self.statistics_scope_combo.bind('<<ComboboxSelected>>', self._on_statistics_scope_changed)
 
-        ttk.Label(config_frame, text='合同关键词:').grid(row=0, column=2, sticky=tk.E, padx=4, pady=4)
-        self.contract_keyword_var = tk.StringVar()
-        ttk.Entry(config_frame, textvariable=self.contract_keyword_var, width=22).grid(
-            row=0, column=3, sticky='ew', padx=4, pady=4
-        )
+        ttk.Label(config_frame, text='成本科目归属:').grid(row=0, column=2, sticky=tk.E, padx=4, pady=4)
+        self.cost_category_var = tk.StringVar(value='全部成本科目')
+        ttk.Combobox(
+            config_frame,
+            textvariable=self.cost_category_var,
+            values=('全部成本科目', *COST_CATEGORIES),
+            state='readonly',
+            width=18,
+        ).grid(row=0, column=3, sticky='ew', padx=4, pady=4)
 
         ttk.Label(config_frame, text='签约日期从:').grid(row=0, column=4, sticky=tk.E, padx=4, pady=4)
         self.sign_date_from_var = tk.StringVar()
@@ -294,8 +298,8 @@ class ExportCenterView:
         selected_project = self.project_var.get()
         is_contract_scope = self._is_contract_scope()
         return {
-            'contract_keyword': self.contract_keyword_var.get(),
             'project_keyword': self.global_project_period_keyword,
+            'cost_category': '' if self.cost_category_var.get() == '全部成本科目' else self.cost_category_var.get(),
             'party_a_keyword': self.party_a_keyword_var.get(),
             'party_b_keyword': self.party_b_keyword_var.get(),
             'statistics_scope': 'contract' if is_contract_scope else 'project_period',

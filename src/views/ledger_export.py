@@ -14,6 +14,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from src.models.attachment_manager import list_attachments
+from src.services.app_settings import load_app_settings
 from src.views.date_picker import DatePickerEntry
 from src.views.ui_theme import TickCheckbutton
 
@@ -177,7 +178,10 @@ def export_ledger_bundle(parent, module_name, rows, id_key, checked_ids, columns
     if not selected:
         messagebox.showwarning('提示', '请至少勾选一条清单记录', parent=parent)
         return None
-    base = filedialog.askdirectory(parent=parent, title='选择下载导出路径')
+    configured_dir = load_app_settings().get('default_export_dir', '')
+    base = configured_dir if configured_dir and os.path.isdir(configured_dir) else filedialog.askdirectory(
+        parent=parent, title='选择下载导出路径'
+    )
     if not base:
         return None
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -256,7 +260,11 @@ def export_rows_to_excel(file_path, module_name, rows, columns):
             cell = sheet.cell(row_index, column_index, value)
             cell.fill = fill
             cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
-            cell.alignment = Alignment(vertical='top', wrap_text=True)
+            cell.alignment = Alignment(
+                horizontal='right' if column.kind == 'number' else None,
+                vertical='top',
+                wrap_text=column.kind != 'number',
+            )
             if column.kind == 'number' and isinstance(value, (int, float)):
                 cell.number_format = '¥#,##0.00'
             elif column.kind == 'date' and isinstance(value, date):
@@ -288,12 +296,13 @@ def _wrapped_line_count(value, available_width):
 
 def _finalize_export_dimensions(sheet, columns, data_row_count):
     """Run final column and row sizing after all worksheet formatting is complete."""
-    min_width = 8
-    max_width = 75
-    horizontal_padding = 2
     for column_index, column in enumerate(columns, 1):
+        is_number = column.kind == 'number'
+        min_width = 18 if is_number else 8
+        max_width = 32 if is_number else 75
+        horizontal_padding = 3 if is_number else 2
         widest_value = max(
-            _display_width(sheet.cell(row_index, column_index).value)
+            _display_width(_cell_display_value(sheet.cell(row_index, column_index), column))
             for row_index in range(2, data_row_count + 3)
         )
         sheet.column_dimensions[get_column_letter(column_index)].width = min(
@@ -310,6 +319,14 @@ def _finalize_export_dimensions(sheet, columns, data_row_count):
             for column_index in range(1, len(columns) + 1)
         )
         sheet.row_dimensions[row_index].height = max(22, 8 + line_count * 20)
+
+
+def _cell_display_value(cell, column):
+    """Return the visible Excel text used when sizing a column."""
+    value = cell.value
+    if column.kind == 'number' and isinstance(value, (int, float)):
+        return f'¥{value:,.2f}'
+    return value
 
 
 def confirm_batch_delete(parent, module_name, count):

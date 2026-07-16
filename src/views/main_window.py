@@ -4,7 +4,13 @@
 
 import tkinter as tk
 from tkinter import ttk
+
+import ttkbootstrap as ttkb
 from src.models.db_manager import db
+from src.services.global_navigation import (
+    build_navigation_suggestions,
+    navigation_sources_for_view,
+)
 from src.views.project_period_view import ProjectPeriodView
 from src.views.dashboard_view import DashboardView
 from src.views.contract_master_view import ContractMasterView
@@ -14,8 +20,13 @@ from src.views.contract_change_view import ContractChangeView
 from src.views.contract_settlement_view import ContractSettlementView
 from src.views.contract_payment_view import ContractPaymentView
 from src.views.export_center_view import ExportCenterView
+from src.views.help_view import HelpView, get_help_search_entries
+from src.views.settings_view import SettingsView, get_settings_search_entries
 from src.views.live_search import highlight_treeview_matches
-from src.views.project_period_suggestions import find_project_period_suggestions
+from src.views.project_period_suggestions import (
+    find_project_period_suggestions,
+    move_suggestion_index,
+)
 from src.views.ui_theme import COLORS, apply_action_button_hierarchy, apply_app_style
 
 
@@ -23,6 +34,8 @@ class MainWindow:
     SEARCH_PLACEHOLDERS = {
         'dashboard': '请输入项目名称或分期名称',
         'export_center': '请输入项目名称或分期名称',
+        'help': '请输入使用说明关键词',
+        'settings': '请输入系统设置关键词',
         'default': '请输入关键词',
     }
     SEARCH_TREE_ATTRIBUTES = {
@@ -37,7 +50,12 @@ class MainWindow:
 
     def __init__(self, root):
         self.root = root
-        self.root.title('综合台账管理系统')
+        bootstrap_style = ttkb.Style.get_instance()
+        if bootstrap_style is None:
+            ttkb.Style(theme='cosmo')
+        elif bootstrap_style.theme.name != 'cosmo':
+            bootstrap_style.theme_use('cosmo')
+        self.root.title('地产成本台账管理系统')
         self.root.geometry('1400x800')
         self.root.minsize(1080, 620)
         apply_app_style(self.root)
@@ -63,21 +81,28 @@ class MainWindow:
 
         brand = ttk.Frame(self.toolbar, style='Toolbar.TFrame')
         brand.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, 24))
-        ttk.Label(brand, text='综合台账管理系统', style='AppTitle.TLabel').pack(anchor='w')
-        ttk.Label(brand, text='合同数据集中管理 · 过程记录可追溯', style='AppSubtitle.TLabel').pack(anchor='w', pady=(2, 0))
+        ttk.Label(brand, text='地产成本台账管理系统', style='AppTitle.TLabel').pack(anchor='w')
+        ttk.Label(brand, text='合同成本集中管理 · 过程记录可追溯', style='AppSubtitle.TLabel').pack(anchor='w', pady=(2, 0))
 
         self.search_var = tk.StringVar()
         self._search_placeholder_active = False
         self._search_after_id = None
         self._suggestion_popup = None
         self._suggestions = []
+        self._suppress_suggestions = False
+        self._hovered_suggestion_index = None
+        self._dashboard_hover_preview_active = False
         self.project_period_rows = db.get_project_periods(include_virtual=True)
+        self.help_search_entries = get_help_search_entries()
+        self.settings_search_entries = get_settings_search_entries()
         ttk.Button(self.toolbar, text='全局搜索', command=self.on_search, style='Primary.TButton').grid(
             row=0, column=1, rowspan=2, sticky='w', padx=(0, 6)
         )
         self.search_entry = ttk.Entry(self.toolbar, textvariable=self.search_var, width=32, style='SearchPlaceholder.TEntry')
         self.search_entry.grid(row=0, column=2, rowspan=2, sticky='ew', padx=(0, 6))
         self.search_entry.bind('<Return>', self.on_search)
+        self.search_entry.bind('<Down>', self._focus_first_suggestion)
+        self.search_entry.bind('<Escape>', self._close_suggestions_to_search)
         self.search_entry.bind('<FocusIn>', self._on_search_focus_in)
         self.search_entry.bind('<FocusOut>', self._on_search_focus_out)
         self.search_status_var = tk.StringVar()
@@ -85,7 +110,7 @@ class MainWindow:
             row=0, column=3, rowspan=2, sticky='w', padx=(6, 0)
         )
         self.search_var.trace_add('write', self._on_search_text_changed)
-        self._set_search_placeholder(self.SEARCH_PLACEHOLDERS['dashboard'])
+        self._set_search_placeholder(self.SEARCH_PLACEHOLDERS['default'])
 
         # 主体
         self.main_frame = ttk.Frame(self.root, padding=(14, 14, 14, 12))
@@ -94,11 +119,22 @@ class MainWindow:
         self.main_frame.rowconfigure(0, weight=1)
 
         # 左侧导航
-        self.nav_frame = ttk.Frame(self.main_frame, style='Nav.TFrame', padding=(8, 12))
+        self.nav_frame = ttk.Frame(self.main_frame, style='Nav.TFrame', padding=(8, 8))
         self.nav_frame.grid(row=0, column=0, sticky='ns', padx=(0, 14))
-        ttk.Label(self.nav_frame, text='业务模块', style='NavTitle.TLabel').pack(anchor='w', padx=8, pady=(0, 8))
+        self.nav_frame.rowconfigure(2, weight=1)
+        self.nav_frame.columnconfigure(0, weight=1)
+        nav_section_header = tk.Label(
+            self.nav_frame,
+            text='业务模块',
+            background='#F57C00',
+            foreground='#FFFFFF',
+            font=('Microsoft YaHei UI', 14, 'bold'),
+            anchor='w',
+            padx=16,
+        )
+        nav_section_header.grid(row=0, column=0, sticky='ew', pady=(2, 7), ipady=5)
 
-        nav_items = [
+        business_items = [
             ('仪表看板', 'dashboard'),
             ('合同台账', 'contract'),
             ('跨期分摊', 'cross'),
@@ -106,20 +142,30 @@ class MainWindow:
             ('变更签证', 'change'),
             ('结算台账', 'settlement'),
             ('产值付款', 'payment'),
+        ]
+        utility_items = [
             ('导出中心', 'export_center'),
             ('项目分期', 'project_period'),
+            ('使用说明', 'help'),
+            ('系统设置', 'settings'),
         ]
         self.view_frames = {}
         self.nav_buttons = {}
-        for label, key in nav_items:
-            btn = ttk.Button(
-                self.nav_frame,
-                text=label,
-                style='Nav.TButton',
-                command=lambda k=key: self.switch_view(k),
-            )
-            btn.pack(fill=tk.X, pady=2)
-            self.nav_buttons[key] = btn
+        business_frame = ttk.Frame(self.nav_frame, style='Nav.TFrame')
+        business_frame.grid(row=2, column=0, sticky='nsew')
+        utility_frame = ttk.Frame(self.nav_frame, style='Nav.TFrame')
+        utility_frame.grid(row=3, column=0, sticky='sew', pady=(8, 0))
+        ttk.Separator(utility_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 8))
+        for container, items in ((business_frame, business_items), (utility_frame, utility_items)):
+            for label, key in items:
+                btn = ttk.Button(
+                    container,
+                    text=label,
+                    style='Nav.TButton',
+                    command=lambda k=key: self.switch_view(k),
+                )
+                btn.pack(fill=tk.X, pady=2)
+                self.nav_buttons[key] = btn
 
         # 右侧内容区（标题固定，点击导航后只替换业务页面）
         self.content_frame = ttk.Frame(self.main_frame)
@@ -130,7 +176,10 @@ class MainWindow:
         self.content_hint_var = tk.StringVar()
         content_header = ttk.Frame(self.content_frame)
         content_header.grid(row=0, column=0, sticky='ew', pady=(0, 10))
-        ttk.Label(content_header, textvariable=self.content_title_var, style='PageTitle.TLabel').pack(anchor='w')
+        self.content_title_label = ttk.Label(
+            content_header, textvariable=self.content_title_var, style='PageTitle.TLabel',
+        )
+        self.content_title_label.pack(anchor='w')
         ttk.Label(content_header, textvariable=self.content_hint_var, style='PageHint.TLabel').pack(anchor='w', pady=(2, 0))
         content_viewport = ttk.Frame(self.content_frame)
         content_viewport.grid(row=1, column=0, sticky='nsew')
@@ -185,7 +234,7 @@ class MainWindow:
             child.destroy()
 
         page_meta = {
-            'dashboard': ('仪表看板', '按项目分期与业务状态查看合同规模、金额进度和图表。'),
+            'dashboard': ('仪表看板', '按项目分期与业务状态查看合同规模、金额进度和图表'),
             'project_period': ('项目分期', '维护项目与分期基础信息，为各类合同台账提供归属依据。'),
             'contract': ('合同台账', '集中维护合同主档、履约状态与归档附件。'),
             'cross': ('跨期分摊', '按项目分期维护跨期合同的分摊比例与分析金额。'),
@@ -194,9 +243,14 @@ class MainWindow:
             'settlement': ('结算台账', '管理已生效的结算资料和结算金额。'),
             'payment': ('产值付款', '登记已完成的付款与确认产值数据。'),
             'export_center': ('导出中心', '选择合同汇总字段和筛选口径，预览确认后导出 Excel。'),
+            'help': ('使用说明', '按模块查看操作步骤、关键字段和常见问题。'),
+            'settings': ('系统设置', '管理本机数据、识别与复核、AI 配置和导出偏好。'),
         }
         title, hint = page_meta.get(view_key, ('业务模块', ''))
         self.content_title_var.set(title)
+        self.content_title_label.configure(
+            style='DashboardPageTitle.TLabel' if view_key == 'dashboard' else 'PageTitle.TLabel',
+        )
         self.content_hint_var.set(hint)
 
         self._hide_suggestions()
@@ -219,6 +273,10 @@ class MainWindow:
             self.current_view_instance = ContractPaymentView(self.content_body)
         elif view_key == 'export_center':
             self.current_view_instance = ExportCenterView(self.content_body)
+        elif view_key == 'help':
+            self.current_view_instance = HelpView(self.content_body, navigate=self.switch_view)
+        elif view_key == 'settings':
+            self.current_view_instance = SettingsView(self.content_body)
         else:
             # 未实现的页面显示占位
             ttk.Label(self.content_body, text=f'页面 [{view_key}] 开发中...',
@@ -232,6 +290,22 @@ class MainWindow:
         self._apply_context_search()
         self.content_canvas.xview_moveto(0)
         self.content_canvas.yview_moveto(0)
+        if view_key == 'dashboard':
+            self.root.after_idle(lambda view=self.current_view_instance: self._activate_dashboard_view(view))
+        else:
+            self.root.after_idle(self._sync_content_size)
+
+    def _activate_dashboard_view(self, view):
+        """Size the dashboard viewport before its first HTML render.
+
+        HtmlFrame calculates its document size while loading.  Deferring that
+        one render until the canvas is measured prevents a second reflow and
+        the momentary dashboard shake that occurred on view switches.
+        """
+        if self.current_view != 'dashboard' or self.current_view_instance is not view:
+            return
+        self._sync_content_size()
+        view.activate()
         self.root.after_idle(self._sync_content_size)
 
     def _update_content_scrollregion(self, _event=None):
@@ -329,7 +403,7 @@ class MainWindow:
             self.search_entry.configure(style='Search.TEntry')
 
     def _on_search_focus_out(self, _event=None):
-        self.root.after(120, self._hide_suggestions)
+        self.root.after(120, self._hide_suggestions_after_focus_change)
         if not self.search_var.get().strip():
             self._update_search_placeholder()
 
@@ -349,6 +423,8 @@ class MainWindow:
     def _on_search_text_changed(self, *_args):
         if self._search_placeholder_active:
             return
+        if self._suppress_suggestions:
+            return
         self._refresh_suggestions()
         if self._search_after_id is not None:
             self.root.after_cancel(self._search_after_id)
@@ -367,11 +443,9 @@ class MainWindow:
         keyword = self._search_keyword()
         if self.current_view == 'dashboard':
             self.current_view_instance.set_global_search_keyword(keyword)
-            self.search_status_var.set('')
             return
         if self.current_view == 'export_center':
             self.current_view_instance.set_global_search_keyword(keyword)
-            self.search_status_var.set('')
             return
 
         matched_count = 0
@@ -379,16 +453,25 @@ class MainWindow:
             tree = getattr(self.current_view_instance, attribute, None)
             if isinstance(tree, ttk.Treeview):
                 matched_count += len(highlight_treeview_matches(tree, keyword))
-        self.search_status_var.set(f'高亮 {matched_count} 条' if keyword else '')
+        if keyword and not self._suggestions:
+            self.search_status_var.set(f'高亮 {matched_count} 条' if matched_count else '未找到结果')
 
     def _refresh_suggestions(self):
-        if self.current_view not in ('dashboard', 'export_center'):
-            self._hide_suggestions()
-            return
-        self._suggestions = find_project_period_suggestions(self.project_period_rows, self._search_keyword())
+        keyword = self._search_keyword()
+        project_rows, navigation_entries = navigation_sources_for_view(
+            self.current_view,
+            self.project_period_rows,
+            self.help_search_entries,
+            self.settings_search_entries,
+        )
+        self._suggestions = build_navigation_suggestions(
+            keyword, project_rows, navigation_entries,
+        )
         if not self._suggestions:
             self._hide_suggestions()
+            self.search_status_var.set('未找到结果' if keyword else '')
             return
+        self.search_status_var.set(f'找到 {len(self._suggestions)} 个结果')
         self._show_suggestions()
 
     def _show_suggestions(self):
@@ -405,9 +488,13 @@ class MainWindow:
         listbox.pack(fill=tk.BOTH, expand=True)
         for suggestion in self._suggestions:
             listbox.insert(tk.END, suggestion['label'])
-        listbox.bind('<ButtonRelease-1>', self._select_suggestion)
+        listbox.bind('<Motion>', self._preview_suggestion_on_hover)
+        listbox.bind('<Leave>', self._restore_dashboard_hover_preview)
+        listbox.bind('<ButtonPress-1>', self._select_suggestion)
         listbox.bind('<Return>', self._select_suggestion)
-        listbox.bind('<Escape>', lambda _event: self._hide_suggestions())
+        listbox.bind('<Up>', lambda event: self._move_suggestion_selection(event, -1))
+        listbox.bind('<Down>', lambda event: self._move_suggestion_selection(event, 1))
+        listbox.bind('<Escape>', self._close_suggestions_to_search)
         self.search_entry.update_idletasks()
         popup.geometry(f'{max(self.search_entry.winfo_width(), 320)}x{min(len(self._suggestions), 8) * 25 + 6}+'
                        f'{self.search_entry.winfo_rootx()}+{self.search_entry.winfo_rooty() + self.search_entry.winfo_height() + 2}')
@@ -415,26 +502,158 @@ class MainWindow:
         self._suggestion_popup = (popup, listbox)
 
     def _hide_suggestions(self):
+        self._restore_dashboard_hover_preview()
         if self._suggestion_popup is not None:
             popup, _listbox = self._suggestion_popup
             if popup.winfo_exists():
                 popup.destroy()
         self._suggestion_popup = None
         self._suggestions = []
+        self._hovered_suggestion_index = None
 
-    def _select_suggestion(self, _event=None):
+    def _hide_suggestions_after_focus_change(self):
+        if self._suggestion_popup is None:
+            return
+        popup, _listbox = self._suggestion_popup
+        focused_widget = self.root.focus_get()
+        if focused_widget is not None and focused_widget.winfo_toplevel() == popup:
+            return
+        self._hide_suggestions()
+
+    def _focus_first_suggestion(self, _event=None):
+        if self._suggestion_popup is None or not self._suggestions:
+            return None
+        _popup, listbox = self._suggestion_popup
+        listbox.selection_clear(0, tk.END)
+        listbox.selection_set(0)
+        listbox.activate(0)
+        listbox.see(0)
+        listbox.focus_set()
+        self._dashboard_hover_preview_active = False
+        self._hovered_suggestion_index = None
+        self._apply_dashboard_suggestion(self._suggestions[0])
+        return 'break'
+
+    def _move_suggestion_selection(self, _event, direction):
         if self._suggestion_popup is None:
             return 'break'
         _popup, listbox = self._suggestion_popup
         selected = listbox.curselection()
-        if not selected:
+        current_index = selected[0] if selected else None
+        next_index = move_suggestion_index(current_index, direction, len(self._suggestions))
+        if next_index is None:
             return 'break'
-        suggestion = self._suggestions[selected[0]]
-        self._hide_suggestions()
-        self.search_var.set(suggestion['keyword'])
-        self.on_search()
-        self.search_entry.focus_set()
+        listbox.selection_clear(0, tk.END)
+        listbox.selection_set(next_index)
+        listbox.activate(next_index)
+        listbox.see(next_index)
+        self._dashboard_hover_preview_active = False
+        self._hovered_suggestion_index = None
+        self._apply_dashboard_suggestion(self._suggestions[next_index])
         return 'break'
+
+    def _preview_suggestion_on_hover(self, event):
+        if self._suggestion_popup is None or self.current_view != 'dashboard':
+            return
+        _popup, listbox = self._suggestion_popup
+        index = listbox.nearest(event.y)
+        if index == self._hovered_suggestion_index:
+            return
+        self._hovered_suggestion_index = index
+        listbox.selection_clear(0, tk.END)
+        listbox.selection_set(index)
+        listbox.activate(index)
+        listbox.see(index)
+        suggestion = self._suggestions[index]
+        if suggestion.get('kind') not in {'project', 'period'}:
+            self._restore_dashboard_hover_preview()
+            return
+        if self.current_view_instance.preview_global_search_suggestion(suggestion):
+            self._dashboard_hover_preview_active = True
+
+    def _restore_dashboard_hover_preview(self, _event=None):
+        if not getattr(self, '_dashboard_hover_preview_active', False):
+            return
+        self._dashboard_hover_preview_active = False
+        self._hovered_suggestion_index = None
+        if self.current_view == 'dashboard' and self.current_view_instance is not None:
+            self.current_view_instance.refresh()
+
+    def _apply_dashboard_suggestion(self, suggestion):
+        """Preview a keyboard-highlighted dashboard suggestion immediately."""
+        if suggestion.get('kind') not in {'project', 'period'}:
+            return
+        if self.current_view != 'dashboard' or self.current_view_instance is None:
+            return
+        if self._search_after_id is not None:
+            self.root.after_cancel(self._search_after_id)
+            self._search_after_id = None
+        self.current_view_instance.apply_global_search_suggestion(suggestion)
+
+    def _close_suggestions_to_search(self, _event=None):
+        self._hide_suggestions()
+        self.root.after_idle(self._restore_search_entry_focus)
+        return 'break'
+
+    def _restore_search_entry_focus(self):
+        if not self.search_entry.winfo_exists():
+            return
+        self.search_entry.focus_force()
+        self.search_entry.selection_clear()
+        self.search_entry.icursor(tk.END)
+
+    def _select_suggestion(self, event=None):
+        if self._suggestion_popup is None:
+            return 'break'
+        _popup, listbox = self._suggestion_popup
+        if event is not None and getattr(event, 'type', None) == tk.EventType.ButtonPress:
+            selected_index = listbox.nearest(event.y)
+        else:
+            selected = listbox.curselection()
+            selected_index = selected[0] if selected else None
+        if selected_index is None:
+            return 'break'
+        suggestion = self._suggestions[selected_index]
+        self._hide_suggestions()
+        if self._search_after_id is not None:
+            self.root.after_cancel(self._search_after_id)
+            self._search_after_id = None
+        self._suppress_suggestions = True
+        self.search_var.set(suggestion['search_text'])
+        self._suppress_suggestions = False
+        self._navigate_search_suggestion(suggestion)
+        self._hide_suggestions()
+        self.root.after_idle(self._restore_search_entry_focus)
+        return 'break'
+
+    def _navigate_search_suggestion(self, suggestion):
+        """Route a selected global result to its owning page and stable target."""
+        kind = suggestion.get('kind')
+        if kind in {'project', 'period'}:
+            if self.current_view != 'dashboard':
+                self.switch_view('dashboard')
+            if self.current_view_instance is not None:
+                self.current_view_instance.apply_global_search_suggestion(suggestion)
+            return
+        if kind == 'help':
+            self.switch_view('help')
+            self.current_view_instance.locate_search_entry(suggestion, suggestion.get('search_text', ''))
+            return
+        if kind == 'settings':
+            self.switch_view('settings')
+            target = self.current_view_instance.locate_search_entry(suggestion, suggestion.get('search_text', ''))
+            if target is not None:
+                self.root.after_idle(lambda widget=target: self._scroll_to_search_target(widget))
+
+    def _scroll_to_search_target(self, widget):
+        if not widget.winfo_exists():
+            return
+        self._sync_content_size()
+        content_height = max(self.content_body.winfo_height(), 1)
+        viewport_height = max(self.content_canvas.winfo_height(), 1)
+        maximum = max(content_height - viewport_height, 1)
+        offset = max(widget.winfo_y() - 12, 0)
+        self.content_canvas.yview_moveto(min(offset / maximum, 1))
 
     def run(self):
         self.root.mainloop()

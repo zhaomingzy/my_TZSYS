@@ -1,239 +1,84 @@
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from src.models.db_manager import db
+import ttkbootstrap as ttkb
+
+from src.models.db_manager import COST_CATEGORIES, db
 from src.services.dashboard_service import (
     PERFORMANCE_STATUS_LABELS,
     SETTLEMENT_STATUS_LABELS,
     get_dashboard_data,
 )
+from src.views.dashboard_html import build_dashboard_html
 from src.views.ui_theme import COLORS
 
-
-def format_money(value):
-    return f'¥{float(value or 0):,.2f}'
-
-
-def format_metric_money(value):
-    amount = float(value or 0)
-    if abs(amount) >= 100_000_000:
-        return f'¥{amount / 100_000_000:,.2f}亿'
-    if abs(amount) >= 10_000:
-        return f'¥{amount / 10_000:,.2f}万'
-    return format_money(amount)
+try:
+    from tkinterweb import HtmlFrame
+except ImportError:
+    HtmlFrame = None
 
 
-class DonutChart(ttk.Frame):
-    """Responsive donut chart with a readable legend and centre total."""
-
-    def __init__(self, parent, colors):
-        super().__init__(parent, style='Surface.TFrame')
-        self.colors = colors
-        self.rows = []
-        self.canvas = tk.Canvas(
-            self,
-            height=190,
-            background=COLORS['surface'],
-            highlightthickness=0,
-        )
-        self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.canvas.bind('<Configure>', lambda _event: self.draw())
-
-    def set_rows(self, rows):
-        self.rows = list(rows)
-        self.draw()
-
-    def draw(self):
-        self.canvas.delete('all')
-        width = max(self.canvas.winfo_width(), 260)
-        height = max(self.canvas.winfo_height(), 190)
-        total = sum(max(float(row.get('count', 0) or 0), 0) for row in self.rows)
-        if not self.rows or total == 0:
-            self.canvas.create_text(
-                width / 2, height / 2, text='暂无数据', fill=COLORS['muted'], font=('Segoe UI', 10)
-            )
-            return
-
-        diameter = min(126, height - 26, max(84, width * 0.43))
-        left = 14
-        top = max(10, (height - diameter) / 2)
-        center_x = left + diameter / 2
-        center_y = top + diameter / 2
-        start = 90
-        for index, row in enumerate(self.rows):
-            value = max(float(row.get('count', 0) or 0), 0)
-            extent = -360 * value / total
-            color = self.colors[index % len(self.colors)]
-            self.canvas.create_arc(
-                left, top, left + diameter, top + diameter,
-                start=start, extent=extent, style=tk.ARC, outline=color, width=18,
-            )
-            start += extent
-
-        self.canvas.create_text(
-            center_x, center_y - 10, text=str(int(total)), fill=COLORS['text'],
-            font=('Segoe UI Semibold', 19),
-        )
-        self.canvas.create_text(
-            center_x, center_y + 13, text='合同总数', fill=COLORS['muted'], font=('Segoe UI', 9),
-        )
-
-        legend_x = left + diameter + 22
-        row_height = min(34, max(27, (height - 22) // len(self.rows)))
-        legend_top = max(12, (height - row_height * len(self.rows)) / 2)
-        for index, row in enumerate(self.rows):
-            y = legend_top + index * row_height
-            color = self.colors[index % len(self.colors)]
-            count = int(row.get('count', 0) or 0)
-            percent = count / total * 100
-            self.canvas.create_oval(legend_x, y + 5, legend_x + 10, y + 15, fill=color, outline='')
-            self.canvas.create_text(
-                legend_x + 17,
-                y + 10,
-                text=row['label'],
-                anchor='w',
-                fill=COLORS['text'],
-                font=('Segoe UI', 9),
-            )
-            self.canvas.create_text(
-                width - 14,
-                y + 10,
-                text=f'{count} · {percent:.0f}%',
-                anchor='e',
-                fill=COLORS['muted'],
-                font=('Segoe UI', 9),
-            )
+def get_dashboard_palette():
+    """Return the active ttkbootstrap colors in renderer-friendly form."""
+    style = ttkb.Style.get_instance() or ttkb.Style(theme='cosmo')
+    colors = style.colors
+    return {
+        'primary': colors.primary,
+        'secondary': colors.secondary,
+        'success': colors.success,
+        'info': colors.info,
+        'warning': colors.warning,
+        'danger': colors.danger,
+        'light': colors.light,
+        'dark': colors.dark,
+        'bg': colors.bg,
+        'fg': colors.fg,
+        'border': colors.border,
+        'inputbg': colors.inputbg,
+    }
 
 
-class ProgressGaugeChart(ttk.Frame):
-    """A payment-progress gauge with directly labelled financial milestones."""
-
-    def __init__(self, parent):
-        super().__init__(parent, style='Surface.TFrame')
-        self.rows = []
-        self.canvas = tk.Canvas(
-            self, height=190, background=COLORS['surface'], highlightthickness=0,
-        )
-        self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.canvas.bind('<Configure>', lambda _event: self.draw())
-
-    def set_rows(self, rows):
-        self.rows = list(rows)
-        self.draw()
-
-    def draw(self):
-        self.canvas.delete('all')
-        width = max(self.canvas.winfo_width(), 260)
-        height = max(self.canvas.winfo_height(), 190)
-        if not self.rows:
-            self.canvas.create_text(
-                width / 2, height / 2, text='暂无数据', fill=COLORS['muted'], font=('Segoe UI', 10)
-            )
-            return
-
-        paid_row = next((row for row in self.rows if row['key'] == 'paid_amount'), self.rows[-1])
-        paid_ratio = min(max(float(paid_row.get('ratio', 0) or 0), 0), 1)
-        gauge_size = min(126, height - 22, max(88, width * 0.43))
-        left = 14
-        top = max(12, (height - gauge_size) / 2 - 6)
-        self.canvas.create_arc(
-            left, top, left + gauge_size, top + gauge_size,
-            start=180, extent=180, style=tk.ARC, outline='#E5E5EA', width=15,
-        )
-        self.canvas.create_arc(
-            left, top, left + gauge_size, top + gauge_size,
-            start=180, extent=180 * paid_ratio, style=tk.ARC,
-            outline=COLORS['primary'], width=15,
-        )
-        center_x = left + gauge_size / 2
-        center_y = top + gauge_size * 0.68
-        self.canvas.create_text(
-            center_x, center_y - 5, text=f'{paid_ratio * 100:.1f}%', fill=COLORS['text'],
-            font=('Segoe UI Semibold', 18),
-        )
-        self.canvas.create_text(
-            center_x, center_y + 17, text='付款完成度', fill=COLORS['muted'], font=('Segoe UI', 9),
-        )
-
-        bar_left = left + gauge_size + 22
-        bar_right = width - 18
-        bar_width = max(bar_right - bar_left, 62)
-        row_height = min(44, max(36, (height - 18) // len(self.rows)))
-        top = max(8, (height - row_height * len(self.rows)) / 2)
-        colors = (COLORS['accent'], '#34C759', '#FF9500')
-        for index, row in enumerate(self.rows):
-            y = top + index * row_height
-            ratio = min(max(float(row.get('ratio', 0) or 0), 0), 1)
-            self.canvas.create_text(
-                bar_left, y + 3, text=row['label'], anchor='w', fill=COLORS['text'], font=('Segoe UI', 9),
-            )
-            self.canvas.create_text(
-                bar_right, y + 3, text=f'{ratio * 100:.1f}%', anchor='e',
-                fill=COLORS['muted'], font=('Segoe UI Semibold', 9),
-            )
-            self.canvas.create_rectangle(bar_left, y + 17, bar_right, y + 25, fill='#E5E5EA', outline='')
-            self.canvas.create_rectangle(
-                bar_left, y + 17, bar_left + bar_width * ratio, y + 25,
-                fill=colors[index % len(colors)], outline='',
-            )
+def dashboard_button(parent, *, bootstyle, **kwargs):
+    """Create a semantic button protected from the global action restyler."""
+    button = ttkb.Button(parent, bootstyle=bootstyle, **kwargs)
+    button._preserve_action_style = True
+    return button
 
 
-class AmountComparisonChart(ttk.Frame):
-    """Grouped amount columns with labels and a zero-safe empty state."""
-
-    def __init__(self, parent):
-        super().__init__(parent, style='Surface.TFrame')
-        self.rows = []
-        self.canvas = tk.Canvas(self, height=220, background=COLORS['surface'], highlightthickness=0)
-        self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.canvas.bind('<Configure>', lambda _event: self.draw())
-
-    def set_rows(self, rows):
-        self.rows = list(rows)
-        self.draw()
-
-    def draw(self):
-        self.canvas.delete('all')
-        width = max(self.canvas.winfo_width(), 520)
-        height = max(self.canvas.winfo_height(), 220)
-        if not self.rows:
-            self.canvas.create_text(width / 2, height / 2, text='暂无数据', fill=COLORS['muted'], font=('Segoe UI', 10))
-            return
-        left, right, top, bottom = 52, 24, 24, 46
-        plot_width = max(width - left - right, 120)
-        plot_height = max(height - top - bottom, 80)
-        maximum = max((float(row.get('amount', 0) or 0) for row in self.rows), default=0)
-        baseline = top + plot_height
-        self.canvas.create_line(left, baseline, width - right, baseline, fill=COLORS['border'])
-        if maximum <= 0:
-            self.canvas.create_text(width / 2, baseline - plot_height / 2, text='暂无金额数据', fill=COLORS['muted'], font=('Segoe UI', 10))
-            return
-        colors = (COLORS['primary'], '#AF52DE', '#34C759', '#FF9500')
-        slot = plot_width / len(self.rows)
-        bar_width = min(72, max(26, slot * 0.42))
-        for index, row in enumerate(self.rows):
-            amount = max(float(row.get('amount', 0) or 0), 0)
-            bar_height = plot_height * amount / maximum
-            center = left + slot * (index + 0.5)
-            x1 = center - bar_width / 2
-            y1 = baseline - bar_height
-            self.canvas.create_rectangle(x1, y1, center + bar_width / 2, baseline, fill=colors[index % len(colors)], outline='')
-            self.canvas.create_text(center, max(top + 8, y1 - 10), text=format_metric_money(amount), fill=COLORS['text'], font=('Segoe UI Semibold', 9))
-            self.canvas.create_text(center, baseline + 18, text=row['label'], fill=COLORS['text'], font=('Segoe UI', 9))
+def dashboard_filter_field(parent, label, row, column, *, rowspan=1):
+    """Create one consistently aligned label-and-control group in the filter grid."""
+    field = ttkb.Frame(parent, bootstyle='light')
+    field.grid(
+        row=row,
+        column=column,
+        rowspan=rowspan,
+        sticky='nsew' if rowspan > 1 else 'ew',
+        padx=6,
+        pady=(0, 8) if row == 0 and rowspan == 1 else 0,
+    )
+    ttkb.Label(field, text=label, bootstyle='secondary').pack(anchor='w', pady=(0, 3))
+    return field
 
 
-class MultiSelectDropdown(ttk.Frame):
+class MultiSelectDropdown(ttkb.Frame):
     """Compact button that opens a multi-select checklist popup."""
 
     def __init__(self, parent, all_label, width=16, on_confirm=None):
-        super().__init__(parent, style='Surface.TFrame')
+        super().__init__(parent, bootstyle='light')
         self.all_label = all_label
         self.options = []
         self.selected = []
         self.on_confirm = on_confirm
-        self.text_var = tk.StringVar(value=all_label)
-        self.button = ttk.Button(self, textvariable=self.text_var, command=self._open_popup, width=width)
-        self.button.pack()
+        self.text_var = tk.StringVar()
+        self.button = dashboard_button(
+            self,
+            textvariable=self.text_var,
+            command=self._open_popup,
+            width=width,
+            bootstyle='primary-outline',
+        )
+        self.button.pack(fill=tk.X, expand=True)
+        self._update_text()
 
     def set_options(self, options, selected=None):
         self.options = list(dict.fromkeys(str(option) for option in options if str(option)))
@@ -251,31 +96,55 @@ class MultiSelectDropdown(ttk.Frame):
     def set_enabled(self, enabled):
         self.button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
 
+    @staticmethod
+    def _popup_position(anchor_x, anchor_y, anchor_height, popup_width, popup_height, screen_width, screen_height):
+        """Place a checklist below its triggering field, keeping it on-screen."""
+        x = min(max(anchor_x, 0), max(screen_width - popup_width, 0))
+        below_y = anchor_y + anchor_height + 2
+        if below_y + popup_height > screen_height:
+            below_y = max(anchor_y - popup_height - 2, 0)
+        return int(x), int(below_y)
+
+    def _place_popup_below_field(self, popup):
+        popup.update_idletasks()
+        x, y = self._popup_position(
+            self.button.winfo_rootx(),
+            self.button.winfo_rooty(),
+            self.button.winfo_height(),
+            popup.winfo_reqwidth(),
+            popup.winfo_reqheight(),
+            popup.winfo_screenwidth(),
+            popup.winfo_screenheight(),
+        )
+        popup.geometry(f'+{x}+{y}')
+
     def _update_text(self):
         if not self.selected:
-            self.text_var.set(self.all_label)
+            text = self.all_label
         elif len(self.selected) == 1:
-            self.text_var.set(self.selected[0])
+            text = self.selected[0]
         else:
-            self.text_var.set(f'已选择 {len(self.selected)} 项')
+            text = f'已选择 {len(self.selected)} 项'
+        self.text_var.set(f'{text}  ▾')
 
     def _open_popup(self):
+        palette = get_dashboard_palette()
         popup = tk.Toplevel(self)
         popup.title(self.all_label)
         popup.transient(self.winfo_toplevel())
         popup.resizable(False, False)
         popup.grab_set()
 
-        body = ttk.Frame(popup, padding=10)
+        body = ttkb.Frame(popup, padding=12, bootstyle='light')
         body.pack(fill=tk.BOTH, expand=True)
-        checklist = ttk.Frame(body, style='Surface.TFrame')
+        checklist = ttkb.Frame(body, bootstyle='light')
         checklist.pack(fill=tk.BOTH, expand=True)
         canvas = tk.Canvas(
             checklist, width=280, height=min(max(len(self.options), 4), 10) * 30,
-            background=COLORS['surface'], highlightthickness=0,
+            background=palette['bg'], highlightthickness=0,
         )
-        scrollbar = ttk.Scrollbar(checklist, orient=tk.VERTICAL, command=canvas.yview)
-        options_frame = ttk.Frame(canvas, style='Surface.TFrame')
+        scrollbar = ttkb.Scrollbar(checklist, orient=tk.VERTICAL, command=canvas.yview, bootstyle='primary-round')
+        options_frame = ttkb.Frame(canvas, bootstyle='light')
         canvas_window = canvas.create_window((0, 0), window=options_frame, anchor='nw')
         canvas.configure(yscrollcommand=scrollbar.set)
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -292,14 +161,14 @@ class MultiSelectDropdown(ttk.Frame):
         for option in self.options:
             check_var = tk.BooleanVar(value=option in self.selected)
             check_vars[option] = check_var
-            row = ttk.Frame(options_frame, style='Surface.TFrame')
+            row = ttkb.Frame(options_frame, bootstyle='light')
             row.pack(fill=tk.X, anchor='w', padx=4, pady=2)
             mark = tk.Canvas(
-                row, width=18, height=18, background=COLORS['surface'],
+                row, width=18, height=18, background=palette['bg'],
                 highlightthickness=0, cursor='hand2',
             )
             mark.pack(side=tk.LEFT, padx=(0, 6))
-            label = ttk.Label(row, text=option, style='Surface.TLabel', cursor='hand2')
+            label = ttkb.Label(row, text=option, bootstyle='dark', cursor='hand2')
             label.pack(side=tk.LEFT, fill=tk.X, expand=True)
             mark_widgets[option] = mark
 
@@ -308,7 +177,7 @@ class MultiSelectDropdown(ttk.Frame):
                 canvas_widget.delete('all')
                 if check_vars[name].get():
                     canvas_widget.create_rectangle(
-                        2, 2, 16, 16, fill=COLORS['primary'], outline=COLORS['primary'],
+                        2, 2, 16, 16, fill=palette['primary'], outline=palette['primary'],
                     )
                     canvas_widget.create_line(
                         5, 9, 8, 13, 14, 6, fill='white', width=2,
@@ -316,7 +185,7 @@ class MultiSelectDropdown(ttk.Frame):
                     )
                 else:
                     canvas_widget.create_rectangle(
-                        2, 2, 16, 16, fill=COLORS['surface'], outline=COLORS['border'],
+                        2, 2, 16, 16, fill=palette['bg'], outline=palette['border'],
                     )
 
             def toggle(_event=None, name=option):
@@ -327,7 +196,7 @@ class MultiSelectDropdown(ttk.Frame):
             label.bind('<Button-1>', toggle)
             draw_mark()
 
-        actions = ttk.Frame(body, style='Surface.TFrame')
+        actions = ttkb.Frame(body, bootstyle='light')
         actions.pack(fill=tk.X, pady=(8, 0))
         def set_all(value):
             for option, check_var in check_vars.items():
@@ -335,7 +204,7 @@ class MultiSelectDropdown(ttk.Frame):
                 mark_widgets[option].delete('all')
                 if value:
                     mark_widgets[option].create_rectangle(
-                        2, 2, 16, 16, fill=COLORS['primary'], outline=COLORS['primary'],
+                        2, 2, 16, 16, fill=palette['primary'], outline=palette['primary'],
                     )
                     mark_widgets[option].create_line(
                         5, 9, 8, 13, 14, 6, fill='white', width=2,
@@ -343,16 +212,14 @@ class MultiSelectDropdown(ttk.Frame):
                     )
                 else:
                     mark_widgets[option].create_rectangle(
-                        2, 2, 16, 16, fill=COLORS['surface'], outline=COLORS['border'],
+                        2, 2, 16, 16, fill=palette['bg'], outline=palette['border'],
                     )
 
-        ttk.Button(
-            actions, text='全选',
-            command=lambda: set_all(True),
+        dashboard_button(
+            actions, text='全选', command=lambda: set_all(True), bootstyle='primary-outline',
         ).pack(side=tk.LEFT)
-        ttk.Button(
-            actions, text='清空',
-            command=lambda: set_all(False),
+        dashboard_button(
+            actions, text='清空', command=lambda: set_all(False), bootstyle='secondary-outline',
         ).pack(side=tk.LEFT, padx=4)
 
         def confirm():
@@ -367,9 +234,10 @@ class MultiSelectDropdown(ttk.Frame):
             popup.grab_release()
             popup.destroy()
 
-        ttk.Button(actions, text='取消', command=cancel).pack(side=tk.RIGHT)
-        ttk.Button(actions, text='确定', command=confirm, style='Primary.TButton').pack(side=tk.RIGHT, padx=(4, 0))
+        dashboard_button(actions, text='取消', command=cancel, bootstyle='secondary-outline').pack(side=tk.RIGHT)
+        dashboard_button(actions, text='确定', command=confirm, bootstyle='primary').pack(side=tk.RIGHT, padx=(4, 0))
         popup.protocol('WM_DELETE_WINDOW', cancel)
+        self._place_popup_below_field(popup)
 
 
 class DashboardView:
@@ -377,105 +245,124 @@ class DashboardView:
         self.parent = parent
         self.metric_values = {}
         self.global_project_period_keyword = ''
+        # The view is created inside a canvas-backed viewport.  Rendering HTML
+        # before that viewport receives its final size makes Tkhtml reflow once
+        # more when the canvas is resized, which is visible as a brief shake.
+        self._is_active = False
         self._setup_ui()
         self.load_filter_options()
+
+    def activate(self):
+        """Render once after MainWindow has sized the viewport."""
+        if self._is_active:
+            return
+        self._is_active = True
         self.refresh()
 
     def _setup_ui(self):
         main = ttk.Frame(self.parent, padding=(0, 0, 0, 4))
         main.pack(fill=tk.BOTH, expand=True)
         main.columnconfigure(0, weight=1)
-        main.rowconfigure(2, weight=1)
+        main.rowconfigure(1, weight=1)
 
-        filters = ttk.Frame(main, style='Surface.TFrame', padding=(12, 10))
+        filters = ttkb.Labelframe(
+            main,
+            text='筛选条件',
+            bootstyle='primary',
+            padding=(14, 10),
+        )
         filters.grid(row=0, column=0, sticky='ew')
-        ttk.Label(filters, text='统计口径', style='Surface.TLabel').pack(side=tk.LEFT)
+
+        self.filter_grid = ttkb.Frame(filters, bootstyle='light')
+        self.filter_grid.pack(fill=tk.X, expand=True)
+        filter_grid = self.filter_grid
+        # Use content-oriented columns instead of equal thirds: project and
+        # period names receive more room, while status and action fields stay compact.
+        filter_grid.columnconfigure(0, weight=1, minsize=150)
+        filter_grid.columnconfigure(1, weight=2, minsize=210)
+        filter_grid.columnconfigure(2, weight=2, minsize=210)
+        filter_grid.columnconfigure(3, weight=1, minsize=166)
+        filter_grid.rowconfigure(0, weight=1)
+        filter_grid.rowconfigure(1, weight=1)
+
+        scope_field = dashboard_filter_field(filter_grid, '统计口径', 0, 0)
         self.statistics_scope_var = tk.StringVar(value='项目分期口径')
-        self.statistics_scope_combo = ttk.Combobox(
-            filters,
+        self.statistics_scope_combo = ttkb.Combobox(
+            scope_field,
             textvariable=self.statistics_scope_var,
             values=('合同口径', '项目分期口径'),
             state='readonly',
-            width=14,
+            width=18,
+            bootstyle='primary',
         )
-        self.statistics_scope_combo.pack(side=tk.LEFT, padx=(4, 12))
+        self.statistics_scope_combo.pack(fill=tk.X, expand=True)
         self.statistics_scope_combo.bind('<<ComboboxSelected>>', self._on_statistics_scope_selected)
-        ttk.Label(filters, text='项目名称', style='Surface.TLabel').pack(side=tk.LEFT)
+
+        project_field = dashboard_filter_field(filter_grid, '项目名称', 0, 1)
         self.project_filter = MultiSelectDropdown(
-            filters, '全部项目名称', width=18, on_confirm=self._on_project_selected,
+            project_field, '全部项目名称', width=18, on_confirm=self._on_project_selected,
         )
-        self.project_filter.pack(side=tk.LEFT, padx=(6, 14))
+        self.project_filter.pack(fill=tk.X, expand=True)
 
-        ttk.Label(filters, text='分期名称', style='Surface.TLabel').pack(side=tk.LEFT)
-        self.period_filter = MultiSelectDropdown(filters, '全部分期名称', width=14)
-        self.period_filter.pack(side=tk.LEFT, padx=(6, 14))
-
-        ttk.Label(filters, text='履约状态', style='Surface.TLabel').pack(side=tk.LEFT)
-        self.performance_filter = MultiSelectDropdown(filters, '全部履约状态', width=14)
-        self.performance_filter.pack(side=tk.LEFT, padx=(6, 14))
-
-        ttk.Label(filters, text='结算状态', style='Surface.TLabel').pack(side=tk.LEFT)
-        self.settlement_filter = MultiSelectDropdown(filters, '全部结算状态', width=14)
-        self.settlement_filter.pack(side=tk.LEFT, padx=(6, 14))
-        ttk.Button(filters, text='查询', command=self.refresh, style='Primary.TButton').pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(filters, text='重置', command=self.reset_filters).pack(side=tk.LEFT, padx=4)
-        ttk.Button(filters, text='刷新', command=self.refresh).pack(side=tk.LEFT, padx=4)
-
-        metrics = ttk.Frame(main)
-        metrics.grid(row=1, column=0, sticky='ew', pady=(10, 0))
-        metric_defs = (
-            ('contract_count', '合同数量'),
-            ('settled_contract_count', '已结算合同数量'),
-            ('contract_amount_origin', '原始合同金额'),
-            ('contract_amount_dynamic', '动态合同金额'),
-            ('change_amount', '变更签证金额'),
-            ('settlement_amount', '结算金额'),
-            ('output_amount_confirmed', '确认产值'),
-            ('paid_amount', '已付款金额'),
+        period_field = dashboard_filter_field(filter_grid, '分期名称', 0, 2)
+        self.period_filter = MultiSelectDropdown(
+            period_field, '全部分期名称', width=18, on_confirm=self._on_filter_selected,
         )
-        for column in range(len(metric_defs)):
-            metrics.columnconfigure(column, weight=1, uniform='dashboard_metric')
-        for column, (key, title) in enumerate(metric_defs):
-            card = ttk.Frame(metrics, style='Metric.TFrame', padding=(12, 9))
-            card.grid(
-                row=0,
-                column=column,
-                sticky='nsew',
-                padx=(0 if column == 0 else 4, 0 if column == len(metric_defs) - 1 else 4),
+        self.period_filter.pack(fill=tk.X, expand=True)
+
+        performance_field = dashboard_filter_field(filter_grid, '履约状态', 1, 0)
+        self.performance_filter = MultiSelectDropdown(
+            performance_field, '全部履约状态', width=18, on_confirm=self._on_filter_selected,
+        )
+        self.performance_filter.pack(fill=tk.X, expand=True)
+
+        settlement_field = dashboard_filter_field(filter_grid, '结算状态', 1, 1)
+        self.settlement_filter = MultiSelectDropdown(
+            settlement_field, '全部结算状态', width=18, on_confirm=self._on_filter_selected,
+        )
+        self.settlement_filter.pack(fill=tk.X, expand=True)
+
+        cost_field = dashboard_filter_field(filter_grid, '成本科目归属', 1, 2)
+        self.cost_category_filter = MultiSelectDropdown(
+            cost_field, '全部成本科目', width=18, on_confirm=self._on_filter_selected,
+        )
+        self.cost_category_filter.pack(fill=tk.X, expand=True)
+
+        actions_field = dashboard_filter_field(filter_grid, '操作', 0, 3)
+        actions = ttkb.Frame(actions_field, bootstyle='light')
+        actions.pack(fill=tk.X, expand=True)
+        self.refresh_button = dashboard_button(actions, text='刷新', command=self.refresh, bootstyle='primary')
+        self.refresh_button.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.reset_button = dashboard_button(actions, text='重置', command=self.reset_filters, bootstyle='secondary-outline')
+        self.reset_button.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
+
+        display = ttk.Frame(main)
+        display.grid(row=1, column=0, sticky='nsew', pady=(10, 0))
+        display.columnconfigure(0, weight=1)
+        display.rowconfigure(0, weight=1)
+        self.html_frame = None
+        self.html_error_var = tk.StringVar()
+        if HtmlFrame is None:
+            self.html_error_var.set('HTML 看板组件未安装，请安装 requirements.txt 中的 tkinterweb 后重启。')
+            ttk.Label(display, textvariable=self.html_error_var, foreground=COLORS['danger']).grid(
+                row=0, column=0, sticky='nsew', padx=12, pady=12,
             )
-            ttk.Label(card, text=title, style='MetricTitle.TLabel').pack(anchor='w')
-            value_var = tk.StringVar(value='0')
-            ttk.Label(card, textvariable=value_var, style='MetricValue.TLabel').pack(anchor='w', pady=(4, 0))
-            self.metric_values[key] = value_var
-
-        charts = ttk.Frame(main)
-        charts.grid(row=2, column=0, sticky='nsew', pady=(10, 0))
-        for column in range(3):
-            charts.columnconfigure(column, weight=1, uniform='dashboard_chart')
-        charts.rowconfigure(0, weight=1)
-        performance_frame = ttk.LabelFrame(charts, text='履约状态分布', padding=8)
-        performance_frame.grid(row=0, column=0, sticky='nsew', padx=(0, 5))
-        self.performance_chart = DonutChart(
-            performance_frame,
-            (COLORS['primary'], '#34C759', '#FF9500', '#AF52DE'),
-        )
-        self.performance_chart.pack(fill=tk.BOTH, expand=True)
-        settlement_frame = ttk.LabelFrame(charts, text='结算状态分布', padding=8)
-        settlement_frame.grid(row=0, column=1, sticky='nsew', padx=5)
-        self.settlement_chart = DonutChart(
-            settlement_frame,
-            (COLORS['muted'], '#FF9500', '#34C759'),
-        )
-        self.settlement_chart.pack(fill=tk.BOTH, expand=True)
-        progress_frame = ttk.LabelFrame(charts, text='金额进度', padding=8)
-        progress_frame.grid(row=0, column=2, sticky='nsew', padx=(5, 0))
-        self.progress_chart = ProgressGaugeChart(progress_frame)
-        self.progress_chart.pack(fill=tk.BOTH, expand=True)
-        amount_frame = ttk.LabelFrame(charts, text='合同金额对比', padding=8)
-        amount_frame.grid(row=1, column=0, columnspan=3, sticky='nsew', pady=(10, 0))
-        self.amount_chart = AmountComparisonChart(amount_frame)
-        self.amount_chart.pack(fill=tk.BOTH, expand=True)
-        charts.rowconfigure(1, weight=1)
+        else:
+            try:
+                self.html_frame = HtmlFrame(
+                    display,
+                    messages_enabled=False,
+                    horizontal_scrollbar=False,
+                    vertical_scrollbar=True,
+                    javascript_enabled=False,
+                    threading_enabled=False,
+                )
+                self.html_frame.grid(row=0, column=0, sticky='nsew')
+            except Exception as exc:
+                self.html_error_var.set(f'HTML 看板初始化失败：{exc}')
+                ttk.Label(display, textvariable=self.html_error_var, foreground=COLORS['danger']).grid(
+                    row=0, column=0, sticky='nsew', padx=12, pady=12,
+                )
 
     def load_filter_options(self):
         self.project_filter.set_options(db.get_project_names())
@@ -483,10 +370,12 @@ class DashboardView:
 
         self.performance_filter.set_options(PERFORMANCE_STATUS_LABELS.values())
         self.settlement_filter.set_options(SETTLEMENT_STATUS_LABELS.values())
+        self.cost_category_filter.set_options(COST_CATEGORIES)
         self._update_period_filter_state()
 
     def _on_statistics_scope_selected(self, _event=None):
         self._update_period_filter_state()
+        self.refresh()
 
     def _update_period_filter_state(self):
         enabled = self.statistics_scope_var.get() != '合同口径'
@@ -513,6 +402,11 @@ class DashboardView:
 
     def _on_project_selected(self, _selected):
         self._update_period_filter_state()
+        self.refresh()
+
+    def _on_filter_selected(self, _selected):
+        """Refresh once after a multi-select popup has been confirmed."""
+        self.refresh()
 
     def reset_filters(self):
         self.statistics_scope_var.set('项目分期口径')
@@ -520,27 +414,87 @@ class DashboardView:
         self._update_period_filter_state()
         self.performance_filter.clear()
         self.settlement_filter.clear()
+        self.cost_category_filter.clear()
         self.refresh()
 
     def refresh(self):
         try:
-            data = get_dashboard_data(
-                project_name=self.project_filter.get_selected() or None,
-                period_name=self.period_filter.get_selected() or None,
-                performance_status=self._status_values(self.performance_filter, PERFORMANCE_STATUS_LABELS),
-                settlement_status=self._status_values(self.settlement_filter, SETTLEMENT_STATUS_LABELS),
-                statistics_scope='contract' if self.statistics_scope_var.get() == '合同口径' else 'project_period',
-                project_period_keyword=self.global_project_period_keyword,
-            )
+            data = self._get_dashboard_data()
         except Exception as exc:
             messagebox.showerror('看板刷新失败', str(exc))
             return
         self._render(data)
 
+    def _get_dashboard_data(self, **overrides):
+        params = {
+            'project_name': self.project_filter.get_selected() or None,
+            'period_name': self.period_filter.get_selected() or None,
+            'performance_status': self._status_values(self.performance_filter, PERFORMANCE_STATUS_LABELS),
+            'settlement_status': self._status_values(self.settlement_filter, SETTLEMENT_STATUS_LABELS),
+            'cost_category': self.cost_category_filter.get_selected() or None,
+            'statistics_scope': 'contract' if self.statistics_scope_var.get() == '合同口径' else 'project_period',
+            'project_period_keyword': self.global_project_period_keyword,
+        }
+        params.update(overrides)
+        return get_dashboard_data(**params)
+
     def set_global_search_keyword(self, keyword):
         """Refresh dashboard data for the project or period keyword in the app toolbar."""
-        self.global_project_period_keyword = str(keyword or '').strip()
+        keyword = str(keyword or '').strip()
+        if keyword == self.global_project_period_keyword:
+            return
+        self.global_project_period_keyword = keyword
+        # During page construction MainWindow supplies the existing toolbar
+        # keyword.  Store it, then let activate() perform the single initial
+        # render after the canvas size is stable.
+        if self._is_active:
+            self.refresh()
+
+    def apply_global_search_suggestion(self, suggestion):
+        """Make a selected toolbar suggestion the authoritative dashboard scope."""
+        suggestion = suggestion or {}
+        project_name = str(suggestion.get('project_name') or '').strip()
+        if not project_name:
+            return
+
+        # A global suggestion replaces prior project selections rather than
+        # combining with them, so its result always has an unambiguous scope.
+        self.project_filter.set_options(self.project_filter.options, selected=[project_name])
+        self._update_period_filter_state()
+
+        is_period_suggestion = suggestion.get('kind') == 'period'
+        period_name = str(suggestion.get('period_name') or '').strip()
+        if (
+            is_period_suggestion
+            and period_name
+            and self.statistics_scope_var.get() != '合同口径'
+        ):
+            self.period_filter.set_options(self.period_filter.options, selected=[period_name])
+        else:
+            self.period_filter.clear()
+        self.global_project_period_keyword = str(suggestion.get('search_text') or project_name).strip()
         self.refresh()
+
+    def preview_global_search_suggestion(self, suggestion):
+        """Render a hovered project/period result without changing filters."""
+        suggestion = suggestion or {}
+        project_name = str(suggestion.get('project_name') or '').strip()
+        if suggestion.get('kind') not in {'project', 'period'} or not project_name:
+            return False
+        period_name = str(suggestion.get('period_name') or '').strip()
+        if self.statistics_scope_var.get() == '合同口径':
+            period_name = ''
+        try:
+            data = self._get_dashboard_data(
+                project_name=[project_name],
+                period_name=[period_name] if period_name else None,
+                project_period_keyword=str(suggestion.get('search_text') or project_name).strip(),
+            )
+        except Exception as exc:
+            messagebox.showerror('看板预览失败', str(exc))
+            return False
+        self._render(data)
+        return True
 
     @staticmethod
     def _status_values(filter_widget, labels):
@@ -549,16 +503,11 @@ class DashboardView:
         return values or None
 
     def _render(self, data):
-        metrics = data['metrics']
-        self.metric_values['contract_count'].set(str(metrics['contract_count']))
-        self.metric_values['settled_contract_count'].set(str(metrics['settled_contract_count']))
-        for key in (
-            'contract_amount_origin', 'contract_amount_dynamic', 'settlement_amount',
-            'change_amount', 'output_amount_confirmed', 'paid_amount',
-        ):
-            self.metric_values[key].set(format_metric_money(metrics[key]))
-
-        self.performance_chart.set_rows(data['performance_distribution'])
-        self.settlement_chart.set_rows(data['settlement_distribution'])
-        self.progress_chart.set_rows(data['progress'])
-        self.amount_chart.set_rows(data['amount_comparison'])
+        if self.html_frame is None:
+            if not self.html_error_var.get():
+                self.html_error_var.set('HTML 看板不可用，请检查 tkinterweb 安装。')
+            return
+        try:
+            self.html_frame.load_html(build_dashboard_html(data, palette=get_dashboard_palette()))
+        except Exception as exc:
+            messagebox.showerror('HTML 看板渲染失败', str(exc))

@@ -40,6 +40,7 @@ SETTLEMENT_MANUAL_COMBO_STYLE = 'SettlementManual.TCombobox'
 
 LIST_COLUMNS = (
     'settlement_id',
+    'cost_category',
     'settlement_no',
     'settlement_name',
     'contract_no',
@@ -52,6 +53,7 @@ LIST_COLUMNS = (
 )
 LIST_HEADERS = (
     'ID',
+    '成本科目归属',
     '结算编号',
     '结算名称',
     '原合同编号',
@@ -152,6 +154,7 @@ def get_contract_options(database=db):
             c.contract_id,
             c.contract_no,
             c.contract_name,
+            COALESCE(c.cost_category, '建安成本') AS cost_category,
             c.project_period_id,
             p.project_name,
             p.period_name,
@@ -248,6 +251,7 @@ def get_settlement_rows(database=db):
             s.updated_at,
             c.contract_no,
             c.contract_name,
+            COALESCE(c.cost_category, '建安成本') AS cost_category,
             COALESCE(p.project_name, '') AS project_name,
             COALESCE(p.period_name, '') AS period_name,
             COALESCE(p.project_name, '') ||
@@ -272,6 +276,7 @@ def get_settlement_detail(database, settlement_id):
                 AS settlement_status_label,
             c.contract_no,
             c.contract_name,
+            COALESCE(c.cost_category, '建安成本') AS cost_category,
             c.contract_amount_origin,
             c.contract_amount_dynamic,
             c.settlement_amount AS contract_settlement_total,
@@ -793,6 +798,7 @@ class ContractSettlementView:
                 ('结算状态', 'settlement_status_label'), ('结算日期', 'settlement_date'), ('附件编号', 'file_id'),
                 ('原合同编号', 'contract_no'), ('原合同名称', 'contract_name'), ('项目名称', 'project_name'),
                 ('分期名称', 'period_name'), ('分期编码', 'project_period_code'),
+                ('成本科目归属', 'cost_category'),
             ]),
             ('金额汇总', [
                 ('原始金额', 'contract_amount_origin'), ('动态金额', 'contract_amount_dynamic'),

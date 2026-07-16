@@ -118,6 +118,27 @@ def format_money(value):
     return f'{float(value or 0):,.2f}'
 
 
+def change_list_values(row, checked=False):
+    """Build a complete list-row mapping for every configured change column."""
+    return {
+        'selected': '☑' if checked else '☐',
+        'change_id': row['change_id'],
+        'cost_category': row.get('cost_category') or '',
+        'change_no': row['change_no'] or '',
+        'change_name': row['change_name'] or '',
+        'contract_no': row['contract_no'] or '',
+        'contract_name': row['contract_name'] or '',
+        'project_period': format_project_period(row),
+        'change_type': CHANGE_TYPE_LABELS.get(row['change_type'], ''),
+        'change_amount': format_money(row['change_amount']),
+        'sign_date': row['sign_date'] or '',
+        'approval_status': EFFECTIVE_STATUS_LABELS.get(row['approval_status'], ''),
+        'attachment_name': row['attachment_name'] or (f'附件ID {row["file_id"]}' if row['file_id'] else ''),
+        'created_at': row['created_at'] or '',
+        'updated_at': row['updated_at'] or '',
+    }
+
+
 def format_project_period(row):
     project_period = row.get('project_name') or ''
     if row.get('period_name'):
@@ -141,6 +162,7 @@ def get_contract_options(database):
             c.contract_id,
             c.contract_no,
             c.contract_name,
+            COALESCE(c.cost_category, '建安成本') AS cost_category,
             c.project_period_id,
             p.project_name,
             p.period_name,
@@ -295,6 +317,7 @@ def get_contract_change_rows(database):
             ch.updated_at,
             c.contract_no,
             c.contract_name,
+            COALESCE(c.cost_category, '建安成本') AS cost_category,
             p.project_name,
             p.period_name,
             p.project_period_code,
@@ -712,7 +735,7 @@ class ContractChangeView:
         list_frame = ttk.LabelFrame(main, text='变更签证清单', padding=5)
         list_frame.pack(fill=tk.BOTH, expand=True)
         self.business_columns = (
-            'change_id', 'change_no', 'change_name', 'contract_no', 'contract_name',
+            'change_id', 'cost_category', 'change_no', 'change_name', 'contract_no', 'contract_name',
             'project_period', 'change_type', 'change_amount', 'sign_date', 'approval_status',
             'attachment_name', 'created_at', 'updated_at',
         )
@@ -722,6 +745,7 @@ class ContractChangeView:
             '项目分期', '变更类型', '增减金额', '签证日期', '生效状态',
             '附件', '创建时间', '更新时间',
         )
+        self.headers = self.headers[:2] + ('成本科目归属',) + self.headers[2:]
         self.tree = ttk.Treeview(list_frame, columns=self.columns, show='headings', height=12, style='Change.Treeview')
         style = ttk.Style(self.tree)
         style.configure('Change.Treeview.Heading', relief='solid', borderwidth=1)
@@ -755,7 +779,7 @@ class ContractChangeView:
                 ('签证编号', 'change_no'), ('签证名称', 'change_name'), ('原合同编号', 'contract_no'),
                 ('原合同名称', 'contract_name'), ('变更类型', 'change_type_label'), ('生效状态', 'approval_status_label'),
                 ('项目名称', 'project_name'), ('项目分期', 'period_name'), ('分期编码', 'project_period_code'),
-                ('签证日期', 'sign_date'),
+                ('签证日期', 'sign_date'), ('成本科目归属', 'cost_category'),
             ]),
             ('金额', [
                 ('增减金额', 'change_amount'), ('原合同金额', 'contract_amount_origin'), ('动态合同金额', 'contract_amount_dynamic'),
@@ -835,22 +859,7 @@ class ContractChangeView:
         selected_item = None
         for row in rows:
             item_id = str(row['change_id'])
-            values = {
-                'selected': '☑' if row['change_id'] in self.checked_change_ids else '☐',
-                'change_id': row['change_id'],
-                'change_no': row['change_no'] or '',
-                'change_name': row['change_name'] or '',
-                'contract_no': row['contract_no'] or '',
-                'contract_name': row['contract_name'] or '',
-                'project_period': format_project_period(row),
-                'change_type': CHANGE_TYPE_LABELS.get(row['change_type'], ''),
-                'change_amount': format_money(row['change_amount']),
-                'sign_date': row['sign_date'] or '',
-                'approval_status': EFFECTIVE_STATUS_LABELS.get(row['approval_status'], ''),
-                'attachment_name': row['attachment_name'] or (f'附件ID {row["file_id"]}' if row['file_id'] else ''),
-                'created_at': row['created_at'] or '',
-                'updated_at': row['updated_at'] or '',
-            }
+            values = change_list_values(row, checked=row['change_id'] in self.checked_change_ids)
             inserted = self.tree.insert('', tk.END, iid=item_id, values=tuple(values[column] for column in self.columns))
             if row['change_id'] == target_id:
                 selected_item = inserted
