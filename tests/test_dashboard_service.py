@@ -45,9 +45,9 @@ class DashboardServiceTest(unittest.TestCase):
         )
         self.db.execute_write(
             '''INSERT INTO contract_settlement
-               (contract_id, project_period_id, settlement_amount)
-               VALUES (?, ?, ?)''',
-            (self.contract_a, self.period_a, 60),
+               (contract_id, project_period_id, settlement_amount, settlement_type)
+               VALUES (?, ?, ?, ?)''',
+            (self.contract_a, self.period_a, 60, 1),
         )
         self.db.execute_write(
             '''INSERT INTO contract_change

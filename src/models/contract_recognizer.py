@@ -9,16 +9,26 @@ import zipfile
 from xml.etree import ElementTree
 
 from docx import Document
+from PIL import Image, ImageEnhance, ImageOps
 
-from src.models.ai_contract_reviewer import review_contract_recognition
+from src.models.ai_contract_reviewer import review_contract_recognition, review_handwritten_contract_number
 from src.services.app_settings import load_app_settings
 
 
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-PDF_EXTRACT_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'extract_pdf_text.mjs')
-WINDOWS_OCR_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'ocr_images_windows.ps1')
+from src.runtime_paths import bundled_tool, resource_path
+
+PDF_EXTRACT_SCRIPT = resource_path('scripts', 'extract_pdf_text.mjs')
+WINDOWS_OCR_SCRIPT = resource_path('scripts', 'ocr_images_windows.ps1')
 SUPPORTED_EXTENSIONS = {'.docx', '.pdf'}
 SCAN_OCR_DPI = 170
+HANDWRITING_OCR_DPI = 300
+CONTRACT_NUMBER_LABEL_PATTERN = re.compile(r'(?:合同编号|合同号|协议编号|编号)')
+
+RISK_FIELD_LABELS = {
+    'contract_no': '合同编号', 'contract_name': '合同名称',
+    'contract_party_a': '甲方/发包人', 'contract_party_b': '乙方/承包人',
+    'sign_date': '签约日期', 'contract_amount_origin': '原始合同金额',
+}
 
 
 def hidden_subprocess_options():
@@ -179,6 +189,107 @@ def extract_text_from_pdf(file_path, progress_callback=None, text_is_sufficient=
     return text
 
 
+def classify_pdf_type(text):
+    """Classify PDF extraction quality before deciding whether OCR is needed."""
+    text = (text or '').strip()
+    if not text:
+        return '扫描合同'
+    return '电子合同' if not should_fallback_to_pdf_ocr(text) else '混合/低质量 PDF'
+
+
+def build_document_blocks(text, source_type, pdf_type=''):
+    """Create a compact, layout-like representation without retaining the original file."""
+    blocks = []
+    for page_number, page_text in enumerate((text or '').split('\f'), start=1):
+        for index, raw_line in enumerate(page_text.splitlines(), start=1):
+            line = clean_value(raw_line)
+            if not line:
+                continue
+            region = '正文'
+            if page_number == 1 and index <= 24 and looks_like_contract_title_line(line):
+                region = '封面标题区'
+            elif any(label in line for label in ('合同编号', '甲方', '乙方', '发包人', '承包人', '委托单位')):
+                region = '主体信息区'
+            elif any(label in line for label in ('合同金额', '合同价款', '合同总价', '金额（小写）')):
+                region = '金额条款区'
+            elif any(label in line for label in ('签约日期', '签订日期', '履约开始', '履约结束', '开工日期', '竣工日期')):
+                region = '日期条款区'
+            elif any(label in line for label in ('付款方式', '支付方式', '结算方式')):
+                region = '付款条款区'
+            blocks.append({'page': page_number, 'line': index, 'region': region, 'text': line})
+    return blocks
+
+
+def build_layout_context(blocks):
+    relevant = [block for block in blocks if block['region'] != '正文']
+    if not relevant:
+        relevant = blocks[:40]
+    return '\n'.join(
+        f"第{block['page']}页/{block['region']}：{block['text']}" for block in relevant[:80]
+    )
+
+
+def extract_document_content(file_path, progress_callback=None, text_is_sufficient=None):
+    """Return unified text and lightweight layout metadata for DOCX/PDF contracts."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext == '.pdf':
+        if progress_callback:
+            progress_callback('正在判断 PDF 类型')
+        direct_text = extract_text_from_text_pdf(file_path)
+        pdf_type = classify_pdf_type(direct_text)
+        text = direct_text
+        source_type = 'PDF文本解析'
+        if pdf_type != '电子合同':
+            if progress_callback:
+                progress_callback('正在 OCR 提取文本')
+            ocr_text = extract_text_from_scanned_pdf(
+                file_path, progress_callback=progress_callback, text_is_sufficient=text_is_sufficient,
+            )
+            text = merge_pdf_text_sources(direct_text, ocr_text) if direct_text else ocr_text
+            source_type = 'PDF文本解析+OCR' if direct_text else '扫描PDF OCR'
+        return {
+            'text': text or '', 'pdf_type': pdf_type, 'source_type': source_type,
+            'blocks': build_document_blocks(text, source_type, pdf_type),
+        }
+
+    text = extract_text_from_file(file_path, progress_callback=progress_callback, text_is_sufficient=text_is_sufficient)
+    return {
+        'text': text or '', 'pdf_type': 'Word 合同', 'source_type': 'Word 文本解析',
+        'blocks': build_document_blocks(text, 'Word 文本解析'),
+    }
+
+
+def _field_candidate_values(text, field, patterns):
+    values = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            value = sanitize_field_value(field, match.group(1))
+            if is_meaningful_value(value):
+                values.append(value)
+    return list(dict.fromkeys(values))
+
+
+def build_recognition_risks(text, recognized, document):
+    """Return human-readable reasons that warrant AI review or manual checking."""
+    risks = []
+    for field, label in RISK_FIELD_LABELS.items():
+        if not recognized.get(field):
+            risks.append(f'{label}未识别')
+    if document.get('pdf_type') in ('扫描合同', '混合/低质量 PDF'):
+        risks.append(f"{document['pdf_type']}，请核验 OCR 结果")
+    normalized = re.sub(r'\s+', '', text or '')
+    if normalized and len(normalized) < 120:
+        risks.append('可用文本较少，字段依据不足')
+    for field in ('contract_party_a', 'contract_party_b'):
+        candidates = _field_candidate_values(text, field, FIELD_PATTERNS[field])
+        if len(candidates) > 1:
+            risks.append(f"{RISK_FIELD_LABELS[field]}存在多个候选")
+    amount_candidates = extract_contract_amount_candidates(text)
+    if len(amount_candidates) > 1 and abs(amount_candidates[0][0] - amount_candidates[1][0]) < 25:
+        risks.append('原始合同金额存在接近候选')
+    return list(dict.fromkeys(risks))
+
+
 def extract_text_from_text_pdf(file_path):
     if not os.path.isfile(PDF_EXTRACT_SCRIPT):
         raise ValueError('PDF 文本提取脚本不存在，无法识别 PDF')
@@ -189,8 +300,9 @@ def extract_text_from_text_pdf(file_path):
         env['NODE_PATH'] = node_modules
 
     try:
+        node = bundled_tool('node.exe') or bundled_tool('node') or shutil.which('node') or 'node'
         completed = subprocess.run(
-            ['node', PDF_EXTRACT_SCRIPT, file_path],
+            [node, PDF_EXTRACT_SCRIPT, file_path],
             check=False,
             capture_output=True,
             text=True,
@@ -225,8 +337,8 @@ def get_pdf_page_count(file_path):
     return int(match.group(1)) if match else 0
 
 
-def render_pdf_pages(pdftoppm, file_path, image_prefix, first_page=None, last_page=None):
-    command = [pdftoppm, '-png', '-r', str(SCAN_OCR_DPI)]
+def render_pdf_pages(pdftoppm, file_path, image_prefix, first_page=None, last_page=None, dpi=SCAN_OCR_DPI):
+    command = [pdftoppm, '-png', '-r', str(dpi)]
     if first_page is not None:
         command.extend(['-f', str(first_page), '-l', str(last_page or first_page)])
     command.extend([file_path, image_prefix])
@@ -249,6 +361,125 @@ def recognize_image_paths_with_windows_ocr(powershell, image_paths):
         message = ocr.stderr.strip() or ocr.stdout.strip() or 'Windows OCR 识别失败'
         raise ValueError(message)
     return normalize_ocr_text(ocr.stdout.strip())
+
+
+def recognize_image_paths_with_windows_ocr_layout(powershell, image_paths):
+    """Return Windows OCR line rectangles for local first-page field targeting."""
+    ocr = subprocess.run(
+        [
+            powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', WINDOWS_OCR_SCRIPT,
+            '-Language', 'zh-Hans-CN', '-IncludeLayout', '-ImagePathList', '|'.join(image_paths),
+        ],
+        check=False, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180,
+        **hidden_subprocess_options(),
+    )
+    if ocr.returncode != 0:
+        message = ocr.stderr.strip() or ocr.stdout.strip() or 'Windows OCR 版面识别失败'
+        raise ValueError(message)
+    try:
+        result = json.loads(ocr.stdout.strip() or '{}')
+    except json.JSONDecodeError as exc:
+        raise ValueError('Windows OCR 未返回可用版面信息') from exc
+    return result.get('pages') if isinstance(result, dict) else []
+
+
+def is_trustworthy_contract_number(value):
+    value = clean_value(value)
+    if not value or len(value) < 3 or len(value) > 80:
+        return False
+    if not re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9_\-./()（）]+', value):
+        return False
+    return bool(re.search(r'[A-Za-z0-9]', value))
+
+
+def find_contract_number_rect(lines, image_size):
+    """Locate the writable area immediately to the right of a contract-number label."""
+    width, height = image_size
+    for line in lines or []:
+        text = clean_value(str(line.get('text') or ''))
+        if not CONTRACT_NUMBER_LABEL_PATTERN.search(text):
+            continue
+        x = float(line.get('x') or 0)
+        y = float(line.get('y') or 0)
+        line_width = float(line.get('width') or 0)
+        line_height = max(float(line.get('height') or 0), 18)
+        # Ignore labels detected in long body paragraphs and favour first-page header fields.
+        if y > height * 0.72 or len(text) > 40:
+            continue
+        left = max(0, int(x + min(line_width, width * 0.45)))
+        top = max(0, int(y - line_height * 0.55))
+        right = min(width, int(left + max(width * 0.38, line_height * 12)))
+        bottom = min(height, int(y + line_height * 2.2))
+        if right - left >= 60 and bottom - top >= 25:
+            return (left, top, right, bottom)
+    return None
+
+
+def crop_has_written_content(image):
+    """Treat a near-white empty template field as blank before any vision request."""
+    interior_x = max(2, image.width // 18)
+    interior_y = max(2, image.height // 5)
+    if image.width <= interior_x * 2 or image.height <= interior_y * 2:
+        return False
+    sample = image.crop((interior_x, interior_y, image.width - interior_x, image.height - interior_y)).convert('L')
+    pixel_count = sample.width * sample.height
+    if not pixel_count:
+        return False
+    dark_pixels = sum(sample.histogram()[:185])
+    return dark_pixels / pixel_count >= 0.002
+
+
+def enhance_contract_number_crop(image, output_path):
+    gray = ImageOps.grayscale(image)
+    contrast = ImageEnhance.Contrast(gray).enhance(2.2)
+    enlarged = contrast.resize((contrast.width * 3, contrast.height * 3), Image.Resampling.LANCZOS)
+    ImageOps.autocontrast(enlarged).save(output_path, format='PNG')
+
+
+def inspect_handwritten_contract_number(file_path, local_candidate, progress_callback=None):
+    """Find a non-empty first-page number box and ask vision only when local OCR is uncertain."""
+    if os.path.splitext(file_path)[1].lower() != '.pdf' or is_trustworthy_contract_number(local_candidate):
+        return {'value': '', 'risk': ''}
+    if progress_callback:
+        progress_callback('正在检查首页合同编号区域')
+    if os.name != 'nt':
+        return {'value': '', 'risk': ''}
+    pdftoppm = find_executable('pdftoppm')
+    powershell = find_executable('powershell') or find_executable('pwsh')
+    if not pdftoppm or not powershell or not os.path.isfile(WINDOWS_OCR_SCRIPT):
+        return {'value': '', 'risk': ''}
+    try:
+        with tempfile.TemporaryDirectory(prefix='contract_number_crop_') as temp_dir:
+            prefix = os.path.join(temp_dir, 'first_page')
+            render = render_pdf_pages(pdftoppm, file_path, prefix, 1, 1, dpi=HANDWRITING_OCR_DPI)
+            if render.returncode != 0:
+                return {'value': '', 'risk': ''}
+            images = sorted(
+                os.path.join(temp_dir, name) for name in os.listdir(temp_dir)
+                if name.lower().endswith('.png')
+            )
+            if not images:
+                return {'value': '', 'risk': ''}
+            pages = recognize_image_paths_with_windows_ocr_layout(powershell, images[:1])
+            lines = pages[0].get('lines', []) if pages else []
+            with Image.open(images[0]) as first_page:
+                rect = find_contract_number_rect(lines, first_page.size)
+                if not rect:
+                    return {'value': '', 'risk': ''}
+                crop = first_page.crop(rect)
+                if not crop_has_written_content(crop):
+                    return {'value': '', 'risk': ''}
+                crop_path = os.path.join(temp_dir, 'contract_number.png')
+                enhance_contract_number_crop(crop, crop_path)
+                value, error = review_handwritten_contract_number(
+                    crop_path, local_candidate=local_candidate, progress_callback=progress_callback,
+                )
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {'value': '', 'risk': f'合同编号疑似手写，需人工核验（本地处理失败：{exc}）'}
+    if is_trustworthy_contract_number(value):
+        return {'value': clean_value(value), 'risk': ''}
+    detail = error or '未识别出有效编号'
+    return {'value': '', 'risk': f'合同编号疑似手写，需人工核验（{detail}）'}
 
 
 def extract_text_from_scanned_pdf(file_path, progress_callback=None, text_is_sufficient=None):
@@ -298,14 +529,14 @@ def extract_text_from_scanned_pdf(file_path, progress_callback=None, text_is_suf
                 page_text = recognize_image_paths_with_windows_ocr(powershell, image_paths)
                 if page_text:
                     page_texts.append(page_text)
-                text = '\n'.join(page_texts)
+                text = '\f\n'.join(page_texts)
                 try:
                     sufficient = bool(text_is_sufficient(text))
                 except (TypeError, ValueError):
                     sufficient = False
                 if sufficient:
                     break
-            text = '\n'.join(page_texts)
+            text = '\f\n'.join(page_texts)
         if not text:
             raise ValueError('扫描 PDF OCR 未识别到文本，请确认文件清晰度或语言包')
         return text
@@ -367,7 +598,9 @@ def compact_ocr_spaced_line(line):
 
 
 def find_executable(name):
+    packaged = bundled_tool(f'{name}.exe') or bundled_tool(f'{name}.cmd') or bundled_tool(name)
     candidates = [
+        packaged,
         os.path.join(
             os.path.expanduser('~'),
             '.cache', 'codex-runtimes', 'codex-primary-runtime',
@@ -399,7 +632,8 @@ def find_node_modules():
     if env_node_path:
         candidates.extend(env_node_path.split(os.pathsep))
     candidates.extend([
-        os.path.join(PROJECT_ROOT, 'node_modules'),
+        resource_path('tools', 'node_modules'),
+        resource_path('node_modules'),
         os.path.join(
             os.path.expanduser('~'),
             '.cache', 'codex-runtimes', 'codex-primary-runtime',
@@ -579,6 +813,15 @@ def refine_ocr_title_with_filename(current_name, filename_name):
 
 
 def extract_contract_amount(text):
+    candidates = extract_contract_amount_candidates(text)
+    if not candidates:
+        return ''
+    best_score, best_amount = candidates[0]
+    return best_amount if best_score > -50 else ''
+
+
+def extract_contract_amount_candidates(text):
+    """Return ranked amount candidates so uncertain totals can be flagged for review."""
     candidates = []
     for context_match in AMOUNT_CONTEXT_PATTERN.finditer(text):
         start = max(0, context_match.start() - 80)
@@ -593,11 +836,8 @@ def extract_contract_amount(text):
                 score_amount_candidate(context_match.group(1), local_context, amount, context_match.start()),
                 amount,
             ))
-    if not candidates:
-        return ''
     candidates.sort(key=lambda item: item[0], reverse=True)
-    best_score, best_amount = candidates[0]
-    return best_amount if best_score > -50 else ''
+    return candidates
 
 
 def score_amount_candidate(context, window, amount, position):
@@ -697,11 +937,15 @@ def recognize_contract_file(
         'contract_no', 'contract_name', 'contract_party_a', 'contract_party_b',
         'sign_date', 'contract_amount_origin',
     ))
-    text = extract_text_from_file(
+    document = extract_document_content(
         file_path,
         progress_callback=progress_callback,
         text_is_sufficient=lambda candidate: has_required_recognition_fields(candidate, required_fields),
     )
+    text = document['text']
+    if progress_callback:
+        progress_callback('正在进行版面分析')
+    layout_context = build_layout_context(document['blocks'])
     if progress_callback:
         progress_callback('正在解析识别字段')
     recognized = recognize_contract_text(text)
@@ -716,11 +960,28 @@ def recognize_contract_file(
         )
         if refined_title:
             recognized['contract_name'] = refined_title
+    handwritten_number = inspect_handwritten_contract_number(
+        file_path, recognized.get('contract_no', ''), progress_callback=progress_callback,
+    )
     recognized['_confidence'] = estimate_confidence(recognized)
+    risks = build_recognition_risks(text, recognized, document)
     recognized = review_contract_recognition(
         text, recognized, file_path, progress_callback=progress_callback,
         review_fields=review_fields, required_fields=required_fields,
+        force_review=bool(risks), layout_context=layout_context,
     )
+    if handwritten_number['value']:
+        recognized['contract_no'] = handwritten_number['value']
+        risks = [risk for risk in risks if risk != '合同编号未识别']
+        recognized['_handwritten_contract_no'] = True
+    elif handwritten_number['risk']:
+        risks.append(handwritten_number['risk'])
+    if str(recognized.get('_ai_review_status') or '').startswith('AI复核失败'):
+        risks.append('AI 复核失败，已保留本地识别结果')
+    recognized['_pdf_type'] = document['pdf_type']
+    recognized['_source_type'] = document['source_type']
+    recognized['_recognition_risks'] = list(dict.fromkeys(risks))
+    recognized['_layout_context'] = layout_context
     recognized['_source_text_length'] = len(text)
     if include_source_text:
         recognized['_source_text'] = text

@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from src.models.db_manager import db
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 
 
 class ProjectPeriodEntryDialog:
@@ -89,7 +89,7 @@ class ProjectPeriodEntryDialog:
     def on_save(self):
         project_name = self.get_field_value('项目名称')
         if not project_name:
-            messagebox.showwarning('提示', '项目名称不能为空', parent=self.window)
+            flash_required_fields([self.fields['项目名称']])
             return
 
         data = {

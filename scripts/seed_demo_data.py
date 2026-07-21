@@ -8,12 +8,14 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = PROJECT_ROOT / "data" / "ledger.db"
-ATTACHMENT_DIR = PROJECT_ROOT / "data" / "demo_attachments"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.models.db_manager import DatabaseManager
+from src.runtime_paths import data_root
+
+DB_PATH = data_root() / "ledger.db"
+ATTACHMENT_DIR = data_root() / "demo_attachments"
 
 
 def ensure_demo_files() -> dict[str, Path]:

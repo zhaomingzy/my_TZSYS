@@ -2,10 +2,10 @@
 import os
 from datetime import date
 from src.utils.project_period_search import project_period_keyword_matches
+from src.runtime_paths import data_path, resource_path
 
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-DB_PATH = os.path.join(PROJECT_ROOT, 'data', 'ledger.db')
-SCHEMA_PATH = os.path.join(PROJECT_ROOT, 'db_schema.sql')
+DB_PATH = data_path('ledger.db')
+SCHEMA_PATH = resource_path('db_schema.sql')
 COST_CATEGORIES = ('土地成本', '建安成本', '管理费用', '营销费用', '财务费用')
 
 CONTRACT_EXPORT_FIELDS = (
@@ -189,6 +189,7 @@ class DatabaseManager:
         self._ensure_contract_cost_category_column(conn)
         deleted_attachment_paths = self._ensure_contract_settlement_type_column(conn)
         self._ensure_contract_ocr_review_status_column(conn)
+        self._ensure_contract_recognition_risk_summary_column(conn)
         self._ensure_contract_change_type_column(conn)
         self._normalize_contract_change_effective_status(conn)
 
@@ -339,6 +340,16 @@ class DatabaseManager:
         columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
         if 'ocr_review_status' not in columns:
             conn.execute('ALTER TABLE contract_master ADD COLUMN ocr_review_status INTEGER')
+
+    def _ensure_contract_recognition_risk_summary_column(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_master'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
+        if 'recognition_risk_summary' not in columns:
+            conn.execute('ALTER TABLE contract_master ADD COLUMN recognition_risk_summary TEXT')
 
     def _ensure_contract_change_type_column(self, conn):
         table_exists = conn.execute(
@@ -611,7 +622,8 @@ class DatabaseManager:
         """Refresh conservative contract master rollups from stable downstream ledgers.
 
         Rules:
-        - Dynamic amount = original amount + supplements that affect amount + changes.
+        - Dynamic amount = final settlement amount when a final settlement exists;
+          otherwise original amount + supplements that affect amount + changes.
         - Settlement amount = sum of settlement rows. If the business later defines a
           "latest settlement wins" rule, this is the single place to adjust it.
         - Confirmed output = sum of current confirmed output amounts.
@@ -639,9 +651,14 @@ class DatabaseManager:
             supplement_amount = self._sum_contract_supplements(cid)
             change_amount = self._sum_contract_changes(cid)
             settlement_amount = self._sum_contract_settlements(cid)
+            final_settlement_amount = self._get_final_settlement_amount(cid)
             output_amount = self._sum_contract_confirmed_outputs(cid)
             paid_amount = self._sum_contract_paid_amounts(cid)
-            dynamic_amount = origin_amount + supplement_amount + change_amount
+            dynamic_amount = (
+                final_settlement_amount
+                if final_settlement_amount is not None
+                else origin_amount + supplement_amount + change_amount
+            )
 
             self.execute_write(
                 '''
@@ -670,6 +687,7 @@ class DatabaseManager:
                     'supplement_amount': supplement_amount,
                     'change_amount': change_amount,
                     'settlement_amount': settlement_amount,
+                    'final_settlement_amount': final_settlement_amount,
                     'application_amount': self._sum_contract_application_amounts(cid),
                     'output_amount_confirmed': output_amount,
                     'paid_amount': paid_amount,
@@ -742,15 +760,22 @@ class DatabaseManager:
                     if modes.get(field_key, 'ratio') == 'ratio':
                         updates.append(f'{allocation_column} = ?')
                         params.append(float(source_amounts.get(source_column) or 0) * ratio)
-                dynamic_amount = (
-                    float(allocation['allocated_origin_amount'] or 0)
-                    + (float(source_amounts.get('supplement_amount') or 0) * ratio
-                       if modes.get('supplement', 'ratio') == 'ratio'
-                       else float(allocation['allocated_supplement_amount'] or 0))
-                    + (float(source_amounts.get('change_amount') or 0) * ratio
-                       if modes.get('change', 'ratio') == 'ratio'
-                       else float(allocation['allocated_change_amount'] or 0))
-                )
+                if source_amounts.get('final_settlement_amount') is not None:
+                    dynamic_amount = (
+                        float(source_amounts['final_settlement_amount'] or 0) * ratio
+                        if modes.get('settlement', 'ratio') == 'ratio'
+                        else float(allocation['allocated_settlement_amount'] or 0)
+                    )
+                else:
+                    dynamic_amount = (
+                        float(allocation['allocated_origin_amount'] or 0)
+                        + (float(source_amounts.get('supplement_amount') or 0) * ratio
+                           if modes.get('supplement', 'ratio') == 'ratio'
+                           else float(allocation['allocated_supplement_amount'] or 0))
+                        + (float(source_amounts.get('change_amount') or 0) * ratio
+                           if modes.get('change', 'ratio') == 'ratio'
+                           else float(allocation['allocated_change_amount'] or 0))
+                    )
                 updates.append('allocated_dynamic_amount = ?')
                 params.append(dynamic_amount)
                 updates.append('updated_at = CURRENT_TIMESTAMP')
@@ -986,6 +1011,22 @@ class DatabaseManager:
 
     def _sum_contract_settlements(self, contract_id):
         return self._sum_optional('contract_settlement', 'settlement_amount', contract_id)
+
+    def _get_final_settlement_amount(self, contract_id):
+        """Return the final-settlement amount, preserving zero as a valid result."""
+        if not self.table_exists('contract_settlement'):
+            return None
+        columns = self.table_columns('contract_settlement')
+        if 'settlement_type' not in columns:
+            return None
+        rows = self.execute_query(
+            '''SELECT settlement_amount
+               FROM contract_settlement
+               WHERE contract_id = ? AND settlement_type = 2
+               LIMIT 1''',
+            (contract_id,),
+        )
+        return float(rows[0]['settlement_amount'] or 0) if rows else None
 
     def _sum_contract_confirmed_outputs(self, contract_id):
         return self._sum_optional(

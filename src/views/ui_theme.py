@@ -226,6 +226,91 @@ def add_horizontal_scrollbar(container, tree, auto_hide=False):
     return scrollbar
 
 
+def flash_required_fields(widgets):
+    """Briefly highlight missing required controls and focus the first one."""
+    targets = []
+    for widget in widgets:
+        target = getattr(widget, 'entry', widget)
+        if target and target.winfo_exists():
+            targets.append(target)
+    if not targets:
+        return
+
+    original_styles = {}
+    original_text_options = {}
+    style = ttk.Style()
+    for target in targets:
+        if isinstance(target, (ttk.Entry, ttk.Combobox)):
+            original = target.cget('style') or target.winfo_class()
+            error_style = f'ValidationError.{original}'
+            style.configure(error_style, fieldbackground='#FFF0F0', bordercolor=COLORS['danger'])
+            style.map(error_style, fieldbackground=[('focus', '#FFF7F7'), ('readonly', '#FFF0F0')])
+            original_styles[target] = (original, error_style)
+        elif isinstance(target, tk.Text):
+            original_text_options[target] = (
+                target.cget('background'), target.cget('highlightbackground'), target.cget('highlightcolor'),
+            )
+
+    def paint(active, remaining):
+        for target, (original, error_style) in original_styles.items():
+            if target.winfo_exists():
+                target.configure(style=error_style if active else original)
+        for target, original in original_text_options.items():
+            if target.winfo_exists():
+                if active:
+                    target.configure(background='#FFF0F0', highlightbackground=COLORS['danger'], highlightcolor=COLORS['danger'])
+                else:
+                    target.configure(background=original[0], highlightbackground=original[1], highlightcolor=original[2])
+        if remaining:
+            targets[0].after(180, lambda: paint(not active, remaining - 1))
+
+    paint(True, 3)
+    try:
+        targets[0].focus_set()
+    except tk.TclError:
+        pass
+
+
+def mark_review_fields(widgets):
+    """Apply persistent red review styling to OCR fields that need human verification."""
+    style = ttk.Style()
+    for widget in widgets:
+        target = getattr(widget, 'entry', widget)
+        if isinstance(target, (ttk.Entry, ttk.Combobox)):
+            base_style = target.cget('style') or target.winfo_class()
+            review_style = f'ReviewRisk.{base_style}'
+            style.configure(review_style, fieldbackground='#FFF0F0', bordercolor='#C62828')
+            style.map(review_style, fieldbackground=[('focus', '#FFF7F7'), ('readonly', '#FFF0F0')])
+            target.configure(style=review_style)
+        elif isinstance(target, tk.Text):
+            target.configure(background='#FFF0F0', highlightbackground='#C62828', highlightcolor='#C62828')
+
+
+def select_all_on_focus(widgets):
+    """Select OCR values on focus so review edits can replace them immediately."""
+    for widget in widgets:
+        target = getattr(widget, 'entry', widget)
+        if getattr(target, '_review_select_all_bound', False):
+            continue
+
+        def on_focus(_event, focused=target):
+            def select():
+                if not focused.winfo_exists():
+                    return
+                try:
+                    if isinstance(focused, tk.Text):
+                        focused.tag_add('sel', '1.0', 'end-1c')
+                    else:
+                        focused.selection_range(0, tk.END)
+                        focused.icursor(tk.END)
+                except tk.TclError:
+                    return
+            focused.after_idle(select)
+
+        target.bind('<FocusIn>', on_focus, add='+')
+        target._review_select_all_bound = True
+
+
 def autofit_treeview_columns(tree, min_width=72, max_width=280):
     """Fit a ledger's columns to visible headers and rows within readable limits.
 

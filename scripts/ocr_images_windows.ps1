@@ -2,7 +2,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ImagePathList,
 
-    [string]$Language = "zh-Hans-CN"
+    [string]$Language = "zh-Hans-CN",
+
+    [switch]$IncludeLayout
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,6 +45,7 @@ if ($null -eq $engine) {
 }
 
 $pageTexts = New-Object System.Collections.Generic.List[string]
+$pageLayouts = New-Object System.Collections.Generic.List[object]
 $ImagePaths = $ImagePathList -split '\|'
 foreach ($path in $ImagePaths) {
     if (-not (Test-Path -LiteralPath $path)) {
@@ -58,6 +61,22 @@ foreach ($path in $ImagePaths) {
         if ($result.Text.Trim()) {
             $pageTexts.Add($result.Text.Trim())
         }
+        if ($IncludeLayout) {
+            $lines = @($result.Lines | ForEach-Object {
+                $rect = $_.BoundingRect
+                [PSCustomObject]@{
+                    text = $_.Text
+                    x = [double]$rect.X
+                    y = [double]$rect.Y
+                    width = [double]$rect.Width
+                    height = [double]$rect.Height
+                }
+            })
+            $pageLayouts.Add([PSCustomObject]@{
+                text = $result.Text.Trim()
+                lines = $lines
+            })
+        }
     }
     finally {
         $stream.Dispose()
@@ -65,4 +84,9 @@ foreach ($path in $ImagePaths) {
 }
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Write-Output ($pageTexts -join "`n")
+if ($IncludeLayout) {
+    Write-Output (@{ pages = @($pageLayouts) } | ConvertTo-Json -Depth 5 -Compress)
+}
+else {
+    Write-Output ($pageTexts -join "`n")
+}

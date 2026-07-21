@@ -94,11 +94,15 @@ class DatabaseInitializationTest(unittest.TestCase):
             columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)')}
             self.assertIn('settlement_required', columns)
             self.assertIn('ocr_review_status', columns)
+            self.assertIn('recognition_risk_summary', columns)
             self.assertIsNone(conn.execute(
                 'SELECT settlement_required FROM contract_master WHERE contract_id = 1'
             ).fetchone()[0])
             self.assertIsNone(conn.execute(
                 'SELECT ocr_review_status FROM contract_master WHERE contract_id = 1'
+            ).fetchone()[0])
+            self.assertIsNone(conn.execute(
+                'SELECT recognition_risk_summary FROM contract_master WHERE contract_id = 1'
             ).fetchone()[0])
         finally:
             db.close()

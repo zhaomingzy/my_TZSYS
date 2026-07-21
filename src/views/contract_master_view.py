@@ -12,7 +12,9 @@ import time
 from datetime import date
 from tkinter import filedialog, messagebox, ttk
 
-from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
+from src.models.attachment_manager import (
+    create_attachment_record, delete_attachment_record, get_attachment, list_attachments,
+)
 from src.models.ai_contract_reviewer import (
     PROVIDER_PRESETS,
     load_ai_review_settings,
@@ -34,7 +36,13 @@ from src.services.contract_deletion_service import (
 )
 from src.views.date_picker import DatePickerEntry
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
-from src.views.ui_theme import TickCheckbutton, add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.attachment_preview import (
+    AttachmentClickPreviewController, AttachmentLinkPreviewController, AttachmentPreviewDialog,
+)
+from src.views.ui_theme import (
+    TickCheckbutton, add_horizontal_scrollbar, autofit_treeview_columns,
+    flash_required_fields, mark_review_fields, select_all_on_focus,
+)
 
 
 PERFORMANCE_STATUS = {'履行中': 0, '履约结束': 1, '违约结束': 2, '已终止': 3}
@@ -67,7 +75,7 @@ AMOUNT_FIELD_TOOLTIPS = {
     'contract_amount_origin': '合同原始金额：合同主档新建或修改时录入的原始合同金额，不包含后续补充合同和变更签证。',
     'supplement_amount': '补充金额：该合同下所有标记为“影响原合同金额”的补充合同金额合计。',
     'change_amount': '累计变更金额：该合同下全部变更签证的增减金额合计；正数表示增加，负数表示减少。',
-    'contract_amount_dynamic': '动态金额：原始金额 + 补充金额 + 累计变更金额。该金额由系统自动汇总，不可在合同主档直接编辑。',
+    'contract_amount_dynamic': '动态金额：存在“最终结算”记录时，取该最终结算金额；未存在最终结算时，等于原始金额 + 补充金额 + 累计变更金额。最终结算金额为 0 时，动态金额也为 0。该金额由系统自动汇总，不可在合同主档直接编辑。',
     'settlement_amount': '合同结算金额：该合同下全部结算台账记录的结算金额合计。',
     'output_amount_confirmed': '累计确认产值：该合同下全部产值付款台账记录的“本条确认产值金额”合计。',
     'paid_amount': '累计实付款金额：该合同下全部产值付款台账记录的“本条实付款金额”合计。',
@@ -205,11 +213,12 @@ def configure_contract_field_styles():
 
 
 class TreeviewReviewTooltip:
-    """Show the OCR review reminder only while hovering its marker cell."""
+    """Show persisted recognition risks only while hovering the marker cell."""
 
-    def __init__(self, tree, column_id):
+    def __init__(self, tree, column_id, text_provider=None):
         self.tree = tree
         self.column_id = column_id
+        self.text_provider = text_provider or (lambda _item_id: '')
         self.tooltip = None
         tree.bind('<Motion>', self.on_motion, add='+')
         tree.bind('<Leave>', self.hide, add='+')
@@ -236,9 +245,13 @@ class TreeviewReviewTooltip:
         self.tooltip = tk.Toplevel(self.tree)
         self.tooltip.wm_overrideredirect(True)
         self.tooltip.wm_geometry(f'+{event.x_root + 14}+{event.y_root + 14}')
+        text = self.text_provider(item_id)
+        if not text:
+            self.hide()
+            return
         ttk.Label(
             self.tooltip,
-            text='新增条目由OCR及AI辅助自动识别，需人工复核信息准确性',
+            text=f'识别风险，请人工核验：\n{text}',
             justify=tk.LEFT,
             wraplength=340,
             padding=(8, 6),
@@ -375,6 +388,31 @@ def resolve_contract_file_id(file_path, existing_file_id=None):
     return os.path.basename(file_path) if file_path else existing_file_id
 
 
+def resolve_contract_review_attachment(
+    file_path='', existing_file_id=None, contract_id=None,
+    attachment_getter=get_attachment, attachments_lister=list_attachments,
+):
+    """Resolve the most relevant contract file for in-form recognition review."""
+    if file_path:
+        return {'file_path': file_path, 'file_name': os.path.basename(file_path)}
+    if existing_file_id:
+        attachment = attachment_getter(existing_file_id)
+        if attachment:
+            return attachment
+    if contract_id:
+        attachments = attachments_lister('contract_master', contract_id)
+        if attachments:
+            return attachments[0]
+    return None
+
+
+def open_contract_review_attachment(parent, file_path):
+    """Open a contract attachment in a non-modal in-system preview window."""
+    if not file_path or not os.path.isfile(file_path):
+        raise FileNotFoundError(file_path or '')
+    return AttachmentPreviewDialog(parent, file_path)
+
+
 def format_amount(value):
     try:
         return f'{float(value or 0):,.2f}'
@@ -435,6 +473,33 @@ def summarize_recognition(recognized, field_to_label=None):
     return recognized_labels, missing_labels
 
 
+RECOGNITION_RISK_FIELD_PREFIXES = {
+    '合同编号': '合同编号',
+    '合同名称': '合同名称',
+    '甲方/发包人': '甲方单位',
+    '乙方/承包人': '乙方单位',
+    '签约日期': '签约日期',
+    '原始合同金额': '原始金额',
+}
+
+
+def map_recognition_risks_to_fields(risks):
+    """Return field-specific risks separately from document-level review notes."""
+    matched = []
+    general = []
+    for risk in risks or ():
+        risk = str(risk or '').strip()
+        if not risk:
+            continue
+        for prefix, label in RECOGNITION_RISK_FIELD_PREFIXES.items():
+            if risk.startswith(prefix):
+                matched.append((label, risk))
+                break
+        else:
+            general.append(risk)
+    return matched, general
+
+
 def build_recognition_message(recognized, field_to_label=None):
     recognized_labels, missing_labels = summarize_recognition(recognized, field_to_label)
     lines = ['已识别字段：']
@@ -466,8 +531,18 @@ class TextReportDialog:
 
         recognized_labels, missing_labels = summarize_recognition(recognized, field_to_label)
         ai_status = recognized.get('_ai_review_status')
+        source_type = recognized.get('_source_type')
+        pdf_type = recognized.get('_pdf_type')
+        risks = recognized.get('_recognition_risks') or []
+        if source_type:
+            ttk.Label(frame, text=f'识别来源：{pdf_type or source_type} / {source_type}').pack(anchor=tk.W, pady=(0, 4))
         if ai_status:
             ttk.Label(frame, text=f'AI复核：{ai_status}').pack(anchor=tk.W, pady=(0, 8))
+        if risks:
+            tk.Label(
+                frame, text='需人工核验：' + '；'.join(risks), foreground='#C62828',
+                font=('Microsoft YaHei', 10, 'bold'), wraplength=590, justify=tk.LEFT,
+            ).pack(anchor=tk.W, pady=(0, 8))
         ttk.Label(frame, text='已识别字段').pack(anchor=tk.W, pady=(0, 4))
         recognized_tree = ttk.Treeview(
             frame,
@@ -673,7 +748,10 @@ class ContractEntryDialog:
         self.contract_id = contract_id
         self.existing_file_id = None
         self.file_path = None
+        self.review_attachment = None
         self.save_attachment_choice = None
+        self.review_status = None
+        self.review_risks = []
         configure_contract_field_styles()
 
         self.window = tk.Toplevel(parent)
@@ -687,6 +765,7 @@ class ContractEntryDialog:
         main.pack(fill=tk.BOTH, expand=True)
         form = ttk.LabelFrame(main, text='合同录入信息', padding=10)
         form.pack(fill=tk.X)
+        self.review_hint_frame = ttk.Frame(main)
 
         self.fields = {}
         self.field_vars = {}
@@ -803,6 +882,7 @@ class ContractEntryDialog:
         payment_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         payment_scrollbar.configure(command=payment_text.yview)
         self.fields['付款方式'] = payment_text
+        select_all_on_focus(self.fields.values())
 
         self.cross_project_label = ttk.Label(form, text='主属项目:')
         self.cross_project_combo = ttk.Combobox(
@@ -819,8 +899,11 @@ class ContractEntryDialog:
 
         file_frame = ttk.Frame(main)
         file_frame.pack(fill=tk.X, pady=(10, 0))
-        self.file_label = ttk.Label(file_frame, text='未选择合同文件')
+        self.file_label = tk.Label(file_frame, text='未选择合同文件', anchor=tk.W, foreground='#6B7280')
         self.file_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.file_label_preview_controller = AttachmentLinkPreviewController(
+            self.file_label, self.get_review_attachment_path, parent=self.window,
+        )
         ttk.Button(file_frame, text='选择文件', command=self.browse_file).pack(side=tk.LEFT, padx=4)
         self.recognize_button = ttk.Button(file_frame, text='识别字段', command=self.on_recognize_file)
         self.recognize_button.pack(side=tk.LEFT, padx=4)
@@ -831,7 +914,14 @@ class ContractEntryDialog:
 
         action_frame = ttk.Frame(main)
         action_frame.pack(fill=tk.X, pady=(12, 0))
-        ttk.Button(action_frame, text='保存', command=self.on_save).pack(side=tk.RIGHT, padx=4)
+        self.save_button = ttk.Button(action_frame, text='保存', command=self.on_save)
+        self.save_button.pack(side=tk.RIGHT, padx=4)
+        self.reviewed_save_button = ttk.Button(
+            action_frame, text='已复核完成并保存', command=lambda: self.on_save(review_status=1),
+        )
+        self.pending_save_button = ttk.Button(
+            action_frame, text='待复核保存', command=lambda: self.on_save(review_status=0),
+        )
         ttk.Button(action_frame, text='取消', command=self.window.destroy).pack(side=tk.RIGHT, padx=4)
 
         if self.contract_id:
@@ -909,9 +999,39 @@ class ContractEntryDialog:
         else:
             self.load_periods(row['project_period_id'])
         self.existing_file_id = row['file_id']
-        if self.existing_file_id:
-            self.file_label.config(text=f'当前附件编号: {self.existing_file_id}')
+        self.set_review_attachment(resolve_contract_review_attachment(
+            existing_file_id=self.existing_file_id,
+            contract_id=self.contract_id,
+        ))
         self.attachment_status_var.set('附件保存状态：保留已有附件')
+        self.review_status = row['ocr_review_status']
+        self.review_risks = [item.strip() for item in (row['recognition_risk_summary'] or '').split('；') if item.strip()]
+        if self.review_status == 0:
+            self.show_review_save_actions()
+            self.apply_review_risk_highlights()
+
+    def show_review_save_actions(self):
+        self.save_button.pack_forget()
+        self.reviewed_save_button.pack(side=tk.RIGHT, padx=4)
+        self.pending_save_button.pack(side=tk.RIGHT, padx=4)
+
+    def apply_review_risk_highlights(self):
+        matched, general = map_recognition_risks_to_fields(self.review_risks)
+        for child in self.review_hint_frame.winfo_children():
+            child.destroy()
+        if matched:
+            review_widgets = [self.fields[label] for label, _risk in matched]
+            mark_review_fields(review_widgets)
+        if not matched and not general:
+            self.review_hint_frame.pack_forget()
+            return
+        hint_lines = [f'需核验 {label}：{risk}' for label, risk in matched]
+        hint_lines.extend(f'需人工核验：{risk}' for risk in general)
+        ttk.Label(
+            self.review_hint_frame, text='；'.join(hint_lines),
+            foreground='#C62828', wraplength=1000, justify=tk.LEFT,
+        ).pack(anchor=tk.W)
+        self.review_hint_frame.pack(fill=tk.X, pady=(4, 0))
 
     def browse_file(self):
         path = filedialog.askopenfilename(
@@ -926,8 +1046,44 @@ class ContractEntryDialog:
         if path:
             self.file_path = path
             self.save_attachment_choice = None
-            self.file_label.config(text=f'已选: {os.path.basename(path)}')
+            self.set_review_attachment(resolve_contract_review_attachment(file_path=path))
             self.attachment_status_var.set('附件保存状态：未决定')
+
+    def set_review_attachment(self, attachment):
+        self.review_attachment = attachment
+        if not attachment:
+            self.file_label.config(text='未选择合同文件', foreground='#6B7280', cursor='')
+            return
+        file_name = attachment['file_name'] or os.path.basename(attachment['file_path'] or '')
+        self.file_label.config(
+            text=f'附件：{file_name}（单击预览）', foreground='#0066CC', cursor='hand2',
+        )
+
+    def preview_review_attachment(self, _event=None):
+        attachment = resolve_contract_review_attachment(
+            file_path=self.file_path,
+            existing_file_id=self.existing_file_id,
+            contract_id=self.contract_id,
+        )
+        if not attachment:
+            messagebox.showwarning('提示', '当前没有可预览的合同附件', parent=self.window)
+            return 'break'
+        self.set_review_attachment(attachment)
+        try:
+            open_contract_review_attachment(self.window, attachment['file_path'])
+        except FileNotFoundError:
+            messagebox.showerror('错误', f'附件文件不存在：\n{attachment["file_path"]}', parent=self.window)
+        except Exception as exc:
+            messagebox.showerror('错误', f'预览附件失败：{exc}', parent=self.window)
+        return 'break'
+
+    def get_review_attachment_path(self):
+        attachment = resolve_contract_review_attachment(
+            file_path=self.file_path,
+            existing_file_id=self.existing_file_id,
+            contract_id=self.contract_id,
+        )
+        return attachment['file_path'] if attachment else ''
 
     def open_ai_review_settings(self):
         AiReviewSettingsDialog(self.window)
@@ -1033,27 +1189,34 @@ class ContractEntryDialog:
     def complete_recognition(self, recognized):
         recognized.pop('_source_text', None)
         self.apply_recognized_fields(recognized)
+        self.review_risks = list(recognized.get('_recognition_risks') or [])
+        self.apply_review_risk_highlights()
         TextReportDialog(self.window, '识别结果', recognized)
 
-    def on_save(self):
+    def on_save(self, review_status=None):
         contract_no = self.fields['合同编号'].get().strip()
         contract_name = self.fields['合同名称'].get().strip()
         sign_date = self.get_field_value('签约日期')
         period_id = parse_project_period_id(self.period_combo.get())
-        if not contract_no or not contract_name:
-            messagebox.showwarning('提示', '合同编号和合同名称不能为空', parent=self.window)
+        missing_widgets = []
+        if not contract_no:
+            missing_widgets.append(self.fields['合同编号'])
+        if not contract_name:
+            missing_widgets.append(self.fields['合同名称'])
+        if missing_widgets:
+            flash_required_fields(missing_widgets)
             return
         if self.cross_var.get() == '是':
             project_name = self.cross_project_combo.get().strip()
             if not project_name:
-                messagebox.showwarning('提示', '请选择跨期合同所属项目', parent=self.window)
+                flash_required_fields([self.cross_project_combo])
                 return
             period_id = db.ensure_virtual_cross_period(project_name)
         if not period_id:
-            messagebox.showwarning('提示', '请选择项目分期', parent=self.window)
+            flash_required_fields([self.period_combo])
             return
         if self.settlement_required_combo.get() not in ('是', '否'):
-            messagebox.showwarning('提示', '请选择是否需结算', parent=self.window)
+            flash_required_fields([self.settlement_required_combo])
             return
         if not self.contract_id:
             duplicates = db.find_contracts_by_name(contract_name)
@@ -1071,6 +1234,12 @@ class ContractEntryDialog:
                     return
 
         try:
+            if not sign_date:
+                flash_required_fields([self.fields['签约日期']])
+                return
+            if not self.fields['原始金额'].get().strip():
+                flash_required_fields([self.fields['原始金额']])
+                return
             sign_date = validate_required_sign_date(sign_date)
             origin_amount = validate_required_contract_amount_origin(self.fields['原始金额'].get())
             settlement_status = (
@@ -1101,9 +1270,10 @@ class ContractEntryDialog:
                        SET contract_no=?, contract_name=?, contract_party_a=?, contract_party_b=?,
                            sign_date=?, start_date=?, end_date=?, contract_amount_origin=?, cost_category=?,
                            is_cross_period=?, performance_status=?, settlement_required=?, settlement_status=?,
-                           payment_method_desc=?, project_period_id=?, updated_at=CURRENT_TIMESTAMP
+                           payment_method_desc=?, project_period_id=?,
+                           ocr_review_status=COALESCE(?, ocr_review_status), updated_at=CURRENT_TIMESTAMP
                        WHERE contract_id=?''',
-                    params + (self.contract_id,),
+                    params + (review_status, self.contract_id),
                 )
                 contract_id = self.contract_id
             else:
@@ -1159,6 +1329,12 @@ class BatchContractImportDialog:
             self.period_combo.set(options[0]['label'])
         self.import_button = ttk.Button(frame, text='选择文件并导入', command=self.on_import)
         self.import_button.grid(row=1, column=1, sticky=tk.E, pady=(12, 0))
+        ttk.Button(frame, text='AI复核设置', command=self.open_ai_review_settings).grid(
+            row=1, column=0, sticky=tk.W, pady=(12, 0)
+        )
+
+    def open_ai_review_settings(self):
+        AiReviewSettingsDialog(self.window)
 
     def on_import(self):
         period_id = parse_project_period_id(self.period_combo.get())
@@ -1250,7 +1426,6 @@ class ContractMasterView:
         ttk.Button(actions, text='删除', command=self.on_delete).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='刷新', command=self.refresh).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='批量识别导入', command=self.open_batch_import).pack(side=tk.LEFT, padx=4)
-        ttk.Button(actions, text='AI复核设置', command=self.open_ai_review_settings).pack(side=tk.LEFT, padx=4)
         self.ledger_tools = LedgerToolController(
             self, actions, '合同台账', 'contract_id', self.checked_contract_ids, '签约日期', 'sign_date',
             (
@@ -1309,7 +1484,7 @@ class ContractMasterView:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
         self.tree.bind('<Button-1>', self.on_contract_checkbox_click, add='+')
-        TreeviewReviewTooltip(self.tree, 'review_marker')
+        TreeviewReviewTooltip(self.tree, 'review_marker', self.get_recognition_risk_tooltip)
         self.refresh()
 
     def build_detail_fields(self, parent):
@@ -1437,22 +1612,17 @@ class ContractMasterView:
         attachment_scrollbar = ttk.Scrollbar(attachment_frame, orient=tk.VERTICAL, command=self.attachment_tree.yview)
         attachment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.attachment_tree.configure(yscrollcommand=attachment_scrollbar.set)
-        self.attachment_tree.bind('<Double-1>', self.on_attachment_double_click)
         self.attachment_tree.bind('<Button-1>', self.on_attachment_checkbox_click, add='+')
+        self.attachment_click_controller = AttachmentClickPreviewController(
+            self.attachment_tree, '#2', self.get_attachment_by_item_id, parent=self.parent,
+        )
 
         attachment_actions = ttk.Frame(parent)
         attachment_actions.grid(row=attachment_row + 1, column=1, columnspan=9, sticky=tk.W, padx=4, pady=(0, 4))
-        ttk.Label(attachment_actions, text='双击附件可打开预览').pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(attachment_actions, text='双击文件名使用默认程序打开').pack(side=tk.LEFT, padx=(0, 12))
         ttk.Button(attachment_actions, text='上传附件', command=self.upload_contract_attachment).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(attachment_actions, text='下载附件', command=self.download_selected_attachment).pack(side=tk.LEFT)
         ttk.Button(attachment_actions, text='删除附件', command=self.delete_selected_attachment).pack(side=tk.LEFT, padx=(4, 0))
-
-        self.review_actions = ttk.Frame(parent)
-        self.review_actions.grid(row=attachment_row + 2, column=1, columnspan=9, sticky=tk.W, padx=4, pady=(2, 4))
-        ttk.Label(self.review_actions, text='OCR/AI 自动识别记录:').pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(self.review_actions, text='待复核', command=lambda: self.set_ocr_review_status(0)).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(self.review_actions, text='已复核完成', command=lambda: self.set_ocr_review_status(1)).pack(side=tk.LEFT)
-        self.review_actions.grid_remove()
 
         for col in (0, 2, 4, 6, 8):
             parent.columnconfigure(col, minsize=78)
@@ -1473,7 +1643,7 @@ class ContractMasterView:
                       c.sign_date, c.contract_amount_origin, c.contract_amount_dynamic,
                       CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束'
                         WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END AS performance_status,
-                      c.created_at, c.updated_at, c.ocr_review_status
+                      c.created_at, c.updated_at, c.ocr_review_status, c.recognition_risk_summary
                FROM contract_master c
                LEFT JOIN project_period p ON p.project_period_id = c.project_period_id
                ORDER BY c.contract_id DESC'''
@@ -1492,12 +1662,14 @@ class ContractMasterView:
             list_row = dict(row)
             list_row['contract_amount_origin'] = format_amount_wan(row['contract_amount_origin'])
             list_row['contract_amount_dynamic'] = format_amount_wan(row['contract_amount_dynamic'])
-            list_row['review_marker'] = '!' if row['ocr_review_status'] == 0 else ''
+            list_row['review_marker'] = '!' if (
+                row['ocr_review_status'] == 0 and row['recognition_risk_summary']
+            ) else ''
             item_id = self.tree.insert(
                 '',
                 tk.END,
                 values=(checked,) + contract_list_values(list_row, self.contract_columns),
-                tags=('pending_ocr_review',) if row['ocr_review_status'] == 0 else (),
+                tags=('pending_ocr_review',) if list_row['review_marker'] else (),
             )
             if row['contract_id'] == selected_id:
                 selected_item = item_id
@@ -1508,6 +1680,15 @@ class ContractMasterView:
             self.on_select(None)
         else:
             self.clear_detail()
+
+    def get_recognition_risk_tooltip(self, item_id):
+        values = self.tree.item(item_id).get('values') or ()
+        if len(values) < 2:
+            return ''
+        rows = db.execute_query(
+            'SELECT recognition_risk_summary FROM contract_master WHERE contract_id = ?', (values[1],)
+        )
+        return rows[0]['recognition_risk_summary'] if rows else ''
 
     def on_sort(self, column):
         if column == 'selected':
@@ -1534,28 +1715,6 @@ class ContractMasterView:
             variable.set(format_amount(value) if key in self.amount_keys else ('' if value is None else str(value)))
         self.set_payment_method(row.get('payment_method_desc'))
         self.load_attachments()
-        self.update_review_actions(row)
-
-    def update_review_actions(self, row):
-        # Only contracts still marked for review expose review state actions.
-        # Manual and already-completed records must not show stale OCR controls.
-        if row.get('ocr_review_status') == 0:
-            self.review_actions.grid()
-        else:
-            self.review_actions.grid_remove()
-
-    def set_ocr_review_status(self, status):
-        if not self.current_id:
-            return
-        try:
-            db.execute_write(
-                'UPDATE contract_master SET ocr_review_status = ?, updated_at = CURRENT_TIMESTAMP WHERE contract_id = ?',
-                (status, self.current_id),
-            )
-        except Exception as exc:
-            messagebox.showerror('更新失败', f'复核状态更新失败: {exc}')
-            return
-        self.refresh(self.current_id)
 
     def load_attachments(self):
         for item in self.attachment_tree.get_children():
@@ -1633,6 +1792,12 @@ class ContractMasterView:
         attachment_id = selection[0]
         for attachment in self.current_attachments:
             if str(attachment['attachment_id']) == str(attachment_id):
+                return attachment
+        return None
+
+    def get_attachment_by_item_id(self, item_id):
+        for attachment in self.current_attachments:
+            if str(attachment['attachment_id']) == str(item_id):
                 return attachment
         return None
 
@@ -1752,7 +1917,6 @@ class ContractMasterView:
         for variable in self.detail_vars.values():
             variable.set('')
         self.set_payment_method('')
-        self.review_actions.grid_remove()
         for item in self.attachment_tree.get_children():
             self.attachment_tree.delete(item)
 
@@ -1806,9 +1970,9 @@ class ContractMasterView:
             '''INSERT INTO contract_master
                (contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date,
                 start_date, end_date, contract_amount_origin, is_cross_period, performance_status,
-                settlement_required, settlement_status, payment_method_desc, recognition_status, recognition_confidence,
-                ocr_review_status, data_source, project_period_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+               settlement_required, settlement_status, payment_method_desc, recognition_status, recognition_confidence,
+                ocr_review_status, recognition_risk_summary, data_source, project_period_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 row['contract_no'],
                 row['contract_name'],
@@ -1827,6 +1991,7 @@ class ContractMasterView:
                 2,
                 row.get('recognition_confidence'),
                 0,
+                '；'.join(recognized.get('_recognition_risks') or []),
                 2,
                 period_id,
             ),

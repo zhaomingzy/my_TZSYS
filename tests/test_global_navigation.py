@@ -4,7 +4,7 @@ from src.services.global_navigation import (
     build_navigation_suggestions,
     navigation_sources_for_view,
 )
-from src.views.help_view import get_help_search_entries
+from src.views.help_view import HELP_TOPICS, get_help_search_entries
 from src.views.settings_view import get_settings_search_entries
 
 
@@ -32,6 +32,32 @@ class GlobalNavigationTests(unittest.TestCase):
 
     def test_empty_keyword_has_no_navigation_results(self):
         self.assertEqual(build_navigation_suggestions('', self.project_rows, self.entries), [])
+
+    def test_overview_and_feature_highlights_precede_business_rules(self):
+        self.assertEqual(HELP_TOPICS[0]['title'], '系统介绍概览')
+        self.assertEqual(HELP_TOPICS[1]['title'], '首次使用')
+        self.assertEqual(HELP_TOPICS[2]['title'], '系统功能亮点')
+        self.assertEqual(HELP_TOPICS[3]['category'], '核心业务规则')
+        self.assertNotIn('page', HELP_TOPICS[0])
+        self.assertNotIn('page', HELP_TOPICS[2])
+
+    def test_feature_highlights_are_searchable_by_key_capabilities(self):
+        entries = get_help_search_entries()
+        for keyword in ('全局搜索', '扫描识别', 'AI', '跨期', '导出附件', '看板', '备份'):
+            results = build_navigation_suggestions(keyword, (), entries)
+            self.assertTrue(
+                any(item['kind'] == 'help' and '系统功能亮点' in item['label'] for item in results),
+                keyword,
+            )
+
+    def test_system_overview_is_searchable_by_new_user_questions(self):
+        entries = get_help_search_entries()
+        for keyword in ('系统是干什么的', '用途', '合同管理', '适用人员', '主要输出'):
+            results = build_navigation_suggestions(keyword, (), entries)
+            self.assertTrue(
+                any(item['kind'] == 'help' and '系统介绍概览' in item['label'] for item in results),
+                keyword,
+            )
 
     def test_navigation_sources_are_scoped_to_the_active_view(self):
         help_entries = get_help_search_entries()

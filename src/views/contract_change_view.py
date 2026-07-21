@@ -21,8 +21,9 @@ from src.models.contract_change_recognizer import recognize_change_file
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
+from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 
 
 EFFECTIVE_STATUS = {'暂估待生效': 0, '已生效': 2}
@@ -654,6 +655,17 @@ class ContractChangeEntryDialog:
         }
 
     def on_save(self):
+        missing = []
+        if not self.contract_selector.get_selected_id():
+            missing.append(self.contract_selector)
+        if not self.change_type_combo.get():
+            missing.append(self.change_type_combo)
+        for key in ('change_no', 'change_name', 'change_content', 'change_amount', 'sign_date'):
+            if not self.get_field_value(key):
+                missing.append(self.change_content_text if key == 'change_content' else self.fields[key])
+        if missing:
+            flash_required_fields(missing)
+            return
         contract_id = None
         try:
             values = self.collect_values()
@@ -830,7 +842,9 @@ class ContractChangeView:
         attachment_scrollbar = ttk.Scrollbar(attachment_frame, orient=tk.VERTICAL, command=self.attachment_tree.yview)
         attachment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.attachment_tree.configure(yscrollcommand=attachment_scrollbar.set)
-        self.attachment_tree.bind('<Double-1>', self.on_attachment_double_click)
+        self.attachment_click_controller = AttachmentClickPreviewController(
+            self.attachment_tree, '#1', self.get_attachment_by_item_id, parent=self.parent,
+        )
 
         attachment_actions = ttk.Frame(parent)
         attachment_actions.grid(row=row_offset + 1, column=1, columnspan=7, sticky=tk.W, padx=4, pady=(0, 4))
@@ -971,6 +985,12 @@ class ContractChangeView:
             return None
         return next(
             (item for item in self.current_attachments if str(item['attachment_id']) == str(selection[0])),
+            None,
+        )
+
+    def get_attachment_by_item_id(self, item_id):
+        return next(
+            (item for item in self.current_attachments if str(item['attachment_id']) == str(item_id)),
             None,
         )
 

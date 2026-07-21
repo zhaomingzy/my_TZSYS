@@ -63,7 +63,8 @@ try {
     }
   }
 
-  console.log(pages.join('\n'));
+  // Form feed preserves page boundaries for the Python layout analyzer.
+  console.log(pages.join('\f\n'));
 } catch (error) {
   console.error(error?.message || String(error));
   process.exit(1);

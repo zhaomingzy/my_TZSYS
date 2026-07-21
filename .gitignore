@@ -50,6 +50,9 @@ data/demo_attachments/*
 *.docx
 *.xlsx
 data/app_settings.json
+packaging/staging/
+packaging/vendor/
+**/__pycache__/
 
 # Test / coverage
 .pytest_cache/
@@ -57,7 +60,9 @@ data/app_settings.json
 htmlcov/
 
 # Packaging
-*.spec
+packaging/vendor/
+packaging/staging/
+release/
 
 # Logs
 *.log

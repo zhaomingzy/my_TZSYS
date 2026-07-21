@@ -18,8 +18,9 @@ from src.models.db_manager import db
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
+from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 
 
 SUPPLEMENT_TYPES = {'一般补充': 1, '金额调整': 2, '工期调整': 3, '其他': 9}
@@ -722,6 +723,15 @@ class SupplementEntryDialog:
         }
 
     def on_save(self):
+        missing = []
+        if not self.contract_selector.get_selected_id():
+            missing.append(self.contract_selector)
+        for label in ('补充编号', '补充名称', '补充金额', '签约日期'):
+            if not self.get_field_value(label):
+                missing.append(self.fields[label])
+        if missing:
+            flash_required_fields(missing)
+            return
         try:
             values = self.collect_values()
             supplement_id = save_contract_supplement(db, values, self.supplement_id)
@@ -910,12 +920,14 @@ class ContractSupplementView:
         attachment_scrollbar = ttk.Scrollbar(attachment_frame, orient=tk.VERTICAL, command=self.attachment_tree.yview)
         attachment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.attachment_tree.configure(yscrollcommand=attachment_scrollbar.set)
-        self.attachment_tree.bind('<Double-1>', self.on_attachment_double_click)
         self.attachment_tree.bind('<Button-1>', self.on_attachment_checkbox_click, add='+')
+        self.attachment_click_controller = AttachmentClickPreviewController(
+            self.attachment_tree, '#2', self.get_attachment_by_item_id, parent=self.parent,
+        )
 
         attachment_actions = ttk.Frame(parent)
         attachment_actions.grid(row=attachment_row + 1, column=1, columnspan=7, sticky=tk.W, padx=4, pady=(0, 4))
-        ttk.Label(attachment_actions, text='双击附件可打开预览').pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(attachment_actions, text='双击文件名使用默认程序打开').pack(side=tk.LEFT, padx=(0, 12))
         ttk.Button(attachment_actions, text='上传附件', command=self.upload_supplement_attachment).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(attachment_actions, text='下载附件', command=self.download_selected_attachment).pack(side=tk.LEFT)
         ttk.Button(attachment_actions, text='删除附件', command=self.delete_selected_attachment).pack(side=tk.LEFT, padx=(4, 0))
@@ -1061,6 +1073,12 @@ class ContractSupplementView:
             return None
         return next(
             (item for item in self.current_attachments if str(item['attachment_id']) == str(selection[0])),
+            None,
+        )
+
+    def get_attachment_by_item_id(self, item_id):
+        return next(
+            (item for item in self.current_attachments if str(item['attachment_id']) == str(item_id)),
             None,
         )
 

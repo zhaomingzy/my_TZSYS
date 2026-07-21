@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from src.models.db_manager import db
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 
 
 def format_money(value):
@@ -703,7 +703,7 @@ class AllocationDialog:
     def on_save(self):
         index = self.period_combo.current()
         if index < 0:
-            messagebox.showerror('校验失败', '请选择目标项目分期', parent=self.dialog)
+            flash_required_fields([self.period_combo])
             return
         self.result = {
             'project_period_id': self.period_options[index]['id'],

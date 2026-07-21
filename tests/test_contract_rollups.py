@@ -177,6 +177,48 @@ class ContractRollupTest(unittest.TestCase):
         self.assertEqual(float(detail['output_amount_confirmed']), 120)
         self.assertEqual(float(detail['paid_amount']), 90)
 
+    def test_final_settlement_overrides_dynamic_amount_including_zero(self):
+        self.db.execute_write(
+            '''INSERT INTO contract_supplement
+               (contract_id, project_period_id, supplement_amount, affects_origin_amount)
+               VALUES (?, ?, ?, ?)''',
+            (self.contract_id, self.period_id, 100, 1),
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_change
+               (contract_id, project_period_id, change_amount)
+               VALUES (?, ?, ?)''',
+            (self.contract_id, self.period_id, 25),
+        )
+        self.db.execute_write(
+            '''INSERT INTO contract_settlement
+               (contract_id, project_period_id, settlement_amount, settlement_type)
+               VALUES (?, ?, ?, ?)''',
+            (self.contract_id, self.period_id, 500, 1),
+        )
+        self.db.refresh_contract_rollups(self.contract_id)
+        self.assertEqual(float(self.get_contract()['contract_amount_dynamic']), 1125)
+
+        final_id = self.db.execute_write(
+            '''INSERT INTO contract_settlement
+               (contract_id, project_period_id, settlement_amount, settlement_type)
+               VALUES (?, ?, ?, ?)''',
+            (self.contract_id, self.period_id, 800, 2),
+        )
+        self.db.refresh_contract_rollups(self.contract_id)
+        self.assertEqual(float(self.get_contract()['contract_amount_dynamic']), 800)
+
+        self.db.execute_write(
+            'UPDATE contract_settlement SET settlement_amount = ? WHERE settlement_id = ?',
+            (0, final_id),
+        )
+        self.db.refresh_contract_rollups(self.contract_id)
+        self.assertEqual(float(self.get_contract()['contract_amount_dynamic']), 0)
+
+        self.db.execute_write('DELETE FROM contract_settlement WHERE settlement_id = ?', (final_id,))
+        self.db.refresh_contract_rollups(self.contract_id)
+        self.assertEqual(float(self.get_contract()['contract_amount_dynamic']), 1125)
+
     def test_search_contracts_matches_contract_and_period_fields(self):
         self.db.refresh_contract_rollups(self.contract_id)
 

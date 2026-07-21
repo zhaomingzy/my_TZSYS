@@ -18,8 +18,9 @@ from src.models.db_manager import db
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
+from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 
 
 SETTLEMENT_STATUS = {'未结算': 0, '结算中': 1, '已结算': 2, '无需结算': 3}
@@ -648,15 +649,18 @@ class SettlementEntryDialog:
         contract_id = self.contract_selector.get_selected_id()
         settlement_no = self.fields['结算编号'].get().strip()
         settlement_name = self.fields['结算名称'].get().strip()
+        missing = []
         if not contract_id:
-            messagebox.showwarning('提示', '请选择合同', parent=self.window)
-            return
-        if not settlement_no or not settlement_name:
-            messagebox.showwarning('提示', '结算编号和结算名称不能为空', parent=self.window)
-            return
+            missing.append(self.contract_selector)
+        if not settlement_no:
+            missing.append(self.fields['结算编号'])
+        if not settlement_name:
+            missing.append(self.fields['结算名称'])
         amount_text = self.fields['结算金额'].get().strip()
         if not amount_text:
-            messagebox.showwarning('提示', '结算金额不能为空', parent=self.window)
+            missing.append(self.fields['结算金额'])
+        if missing:
+            flash_required_fields(missing)
             return
         try:
             settlement_amount = parse_settlement_amount(amount_text)
@@ -866,10 +870,12 @@ class ContractSettlementView:
         )
         attachment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.attachment_tree.configure(yscrollcommand=attachment_scrollbar.set)
-        self.attachment_tree.bind('<Double-1>', self.on_attachment_double_click)
+        self.attachment_click_controller = AttachmentClickPreviewController(
+            self.attachment_tree, '#1', self.get_attachment_by_item_id, parent=self.parent,
+        )
         attachment_actions = ttk.Frame(parent)
         attachment_actions.grid(row=attachment_row + 1, column=1, columnspan=7, sticky=tk.W, padx=4, pady=(0, 4))
-        ttk.Label(attachment_actions, text='双击附件可打开预览').pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(attachment_actions, text='双击文件名使用默认程序打开').pack(side=tk.LEFT, padx=(0, 12))
         ttk.Button(attachment_actions, text='上传附件', command=self.upload_settlement_attachment).pack(side=tk.LEFT, padx=4)
         ttk.Button(attachment_actions, text='下载附件', command=self.download_selected_attachment).pack(side=tk.LEFT, padx=4)
         ttk.Button(attachment_actions, text='删除附件', command=self.delete_selected_attachment).pack(side=tk.LEFT, padx=4)
@@ -1037,6 +1043,12 @@ class ContractSettlementView:
         except OSError as exc:
             messagebox.showerror('打开附件失败', str(exc))
         return 'break'
+
+    def get_attachment_by_item_id(self, item_id):
+        return next(
+            (item for item in self.current_attachments if str(item['attachment_id']) == str(item_id)),
+            None,
+        )
 
     def set_text(self, widget, value):
         widget.configure(state=tk.NORMAL)

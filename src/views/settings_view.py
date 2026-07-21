@@ -269,7 +269,7 @@ class SettingsView:
 
     def on_copy_diagnostics(self):
         summary = '\n'.join((
-            '地产成本台账管理系统诊断摘要', f'Python: {platform.python_version()}',
+            '地产成本综合台账管理系统V1.1 诊断摘要', f'Python: {platform.python_version()}',
             f'系统: {platform.system()} {platform.release()}', f'数据库: {DB_PATH}',
             f'附件目录: {DEFAULT_UPLOAD_DIR}', f'AI服务商: {self.selected_provider()}',
             f'AI凭据: {masked_api_key(self.build_ai_settings().get("api_key"))}',

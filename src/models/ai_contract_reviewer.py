@@ -3,14 +3,14 @@
 import json
 import os
 import re
+import base64
 import urllib.error
 import urllib.request
 
 from src.services.credential_store import CredentialStoreError, migrate_legacy_api_key, read_api_key, write_api_key
+from src.runtime_paths import data_path
 
-
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-SETTINGS_PATH = os.path.join(PROJECT_ROOT, 'data', 'ai_contract_review_settings.json')
+SETTINGS_PATH = data_path('ai_contract_review_settings.json')
 DEFAULT_SETTINGS = {
     'enabled': False,
     'provider': 'bailian',
@@ -126,7 +126,7 @@ def should_ai_review(recognized, review_fields=None, required_fields=None):
 
 def review_contract_recognition(
     text, recognized, file_path='', progress_callback=None,
-    force_review=False, review_fields=None, required_fields=None,
+    force_review=False, review_fields=None, required_fields=None, layout_context='',
 ):
     """Return local fields amended by AI only when optional review is configured."""
     settings = load_ai_review_settings()
@@ -146,7 +146,9 @@ def review_contract_recognition(
 
     if progress_callback:
         progress_callback('当前 AI 正在复核')
-    prompt = build_review_prompt(text, recognized, file_path, review_fields=review_fields)
+    prompt = build_review_prompt(
+        text, recognized, file_path, review_fields=review_fields, layout_context=layout_context,
+    )
     try:
         response = call_chat_completion(prompt, settings)
         corrections = parse_review_response(response)
@@ -166,7 +168,7 @@ def review_contract_recognition(
     return reviewed
 
 
-def build_review_prompt(text, recognized, file_path, review_fields=None):
+def build_review_prompt(text, recognized, file_path, review_fields=None, layout_context=''):
     source_text = (text or '')[:18000]
     fields = tuple(review_fields or REVIEW_FIELDS)
     candidates = {field: recognized.get(field, '') for field in fields}
@@ -178,12 +180,13 @@ def build_review_prompt(text, recognized, file_path, review_fields=None):
         '单位名称只保留组织全称；日期格式 YYYY-MM-DD；不要编造。\n'
         f'文件名：{os.path.basename(file_path or "")}\n'
         f'本地候选：{json.dumps(candidates, ensure_ascii=False)}\n'
+        f'版面关键区块（含页码）：\n{layout_context[:9000] or "无"}\n'
         f'OCR 文本：\n{source_text}'
     )
 
 
-def call_chat_completion(prompt, settings):
-    body = request_chat_completion(prompt, settings)
+def call_chat_completion(prompt, settings, messages=None):
+    body = request_chat_completion(prompt, settings, messages=messages)
     try:
         return body['choices'][0]['message']['content']
     except (KeyError, IndexError, TypeError) as exc:
@@ -196,11 +199,44 @@ def test_ai_review_connection(settings):
     return str(body.get('model') or settings['model'])
 
 
-def request_chat_completion(prompt, settings, timeout=45):
+def review_handwritten_contract_number(image_path, local_candidate='', progress_callback=None):
+    """Read a small suspected handwritten contract-number crop using the active vision API."""
+    settings = load_ai_review_settings()
+    if not settings['enabled']:
+        return '', 'AI复核未启用'
+    if not settings['api_key']:
+        return '', 'AI复核已启用，但未配置 API Key'
+    if progress_callback:
+        progress_callback('正在放大识别疑似手写合同编号')
+    try:
+        with open(image_path, 'rb') as image_file:
+            encoded = base64.b64encode(image_file.read()).decode('ascii')
+        prompt = (
+            '请识别图片中手写或印刷的合同编号。只输出 JSON 对象，例如 '
+            '{"contract_no":"HT-2026-001"}。看不清或为空时返回 {"contract_no":""}。'
+            f'本地 OCR 候选：{local_candidate or "无"}。不要猜测，不要输出其他字段。'
+        )
+        messages = [
+            {'role': 'system', 'content': '严格返回 JSON，不要使用 Markdown。'},
+            {'role': 'user', 'content': [
+                {'type': 'text', 'text': prompt},
+                {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{encoded}'}},
+            ]},
+        ]
+        response = call_chat_completion(prompt, settings, messages=messages)
+        value = str(parse_review_response(response).get('contract_no') or '').strip()
+        if not value:
+            return '', 'AI 未识别出合同编号'
+        return value, ''
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        return '', f'AI 图片识别失败：{exc}'
+
+
+def request_chat_completion(prompt, settings, timeout=45, messages=None):
     payload = json.dumps({
         'model': settings['model'],
         'temperature': 0,
-        'messages': [
+        'messages': messages or [
             {'role': 'system', 'content': '严格返回 JSON，不要使用 Markdown。'},
             {'role': 'user', 'content': prompt},
         ],

@@ -1,15 +1,13 @@
 from datetime import datetime
-from pathlib import Path
 import traceback
 
+from src.runtime_paths import data_path, initialize_runtime_data
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-ERROR_LOG_PATH = PROJECT_ROOT / 'data' / 'logs' / 'startup-error.log'
+ERROR_LOG_PATH = data_path('logs', 'startup-error.log', create_parent=True)
 
 
 def write_startup_error(error_text):
-    ERROR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with ERROR_LOG_PATH.open('a', encoding='utf-8') as log_file:
+    with open(ERROR_LOG_PATH, 'a', encoding='utf-8') as log_file:
         log_file.write(f'\n[{datetime.now():%Y-%m-%d %H:%M:%S}]\n')
         log_file.write(error_text)
         if not error_text.endswith('\n'):
@@ -25,7 +23,7 @@ def show_startup_error(log_path):
         error_root = tk.Tk()
         error_root.withdraw()
         messagebox.showerror(
-            '地产成本台账管理系统启动失败',
+            '地产成本综合台账管理系统V1.1 启动失败',
             f'程序启动时发生错误。\n\n错误日志：\n{log_path}',
             parent=error_root,
         )
@@ -36,6 +34,7 @@ def show_startup_error(log_path):
 
 
 def main():
+    initialize_runtime_data()
     import tkinter as tk
     import ttkbootstrap as ttkb
     from src.views.main_window import MainWindow

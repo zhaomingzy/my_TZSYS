@@ -4,10 +4,14 @@ import unittest
 from unittest.mock import patch
 
 from docx import Document
+from PIL import Image, ImageDraw
 
 from src.models.contract_recognizer import (
     compact_ocr_spaced_line,
     batch_recognize_contract_files,
+    build_document_blocks,
+    build_recognition_risks,
+    classify_pdf_type,
     extract_text_from_file,
     extract_text_from_scanned_pdf,
     find_node_modules,
@@ -17,6 +21,8 @@ from src.models.contract_recognizer import (
     normalize_date,
     refine_ocr_title_with_filename,
     extract_text_from_pdf,
+    crop_has_written_content,
+    find_contract_number_rect,
     recognize_contract_file,
     recognize_contract_text,
     recognized_to_contract_row,
@@ -77,8 +83,91 @@ class ContractRecognizerTest(unittest.TestCase):
             recognize_contract_file('contract.docx', progress_callback=stages.append)
 
         self.assertIn('正在读取文件', stages)
+        self.assertIn('正在进行版面分析', stages)
         self.assertIn('正在解析识别字段', stages)
         self.assertIn('正在生成识别结果', stages)
+
+    def test_pdf_type_classification_distinguishes_electronic_scan_and_low_quality(self):
+        self.assertEqual(classify_pdf_type('合同编号：A-001\n甲方：测试有限公司\n' * 20), '电子合同')
+        self.assertEqual(classify_pdf_type(''), '扫描合同')
+        self.assertEqual(classify_pdf_type('第1页 盖章'), '混合/低质量 PDF')
+
+    def test_recognition_risks_describe_missing_conflicting_and_scanned_fields(self):
+        document = {'pdf_type': '扫描合同'}
+        risks = build_recognition_risks(
+            '甲方：甲公司\n甲方：乙公司\n合同金额：100元',
+            {'contract_name': '测试合同', 'contract_amount_origin': '100'},
+            document,
+        )
+        self.assertIn('合同编号未识别', risks)
+        self.assertIn('扫描合同，请核验 OCR 结果', risks)
+        self.assertIn('甲方/发包人存在多个候选', risks)
+
+    def test_document_blocks_preserve_pdf_page_boundaries(self):
+        blocks = build_document_blocks('封面施工合同\f\n合同金额：100元', 'PDF文本解析', '电子合同')
+        self.assertEqual(blocks[0]['page'], 1)
+        self.assertEqual(blocks[1]['page'], 2)
+        self.assertEqual(blocks[1]['region'], '金额条款区')
+
+    def test_recognition_forces_ai_review_only_when_risks_exist(self):
+        with patch('src.models.contract_recognizer.extract_document_content', return_value={
+            'text': CONTRACT_TEXT, 'pdf_type': 'Word 合同', 'source_type': 'Word 文本解析', 'blocks': [],
+        }), patch('src.models.contract_recognizer.review_contract_recognition', side_effect=lambda _t, result, *_a, **kwargs: result) as review:
+            recognize_contract_file('contract.docx')
+        self.assertFalse(review.call_args.kwargs['force_review'])
+
+        with patch('src.models.contract_recognizer.extract_document_content', return_value={
+            'text': '合同名称：测试合同', 'pdf_type': '扫描合同', 'source_type': '扫描PDF OCR', 'blocks': [],
+        }), patch('src.models.contract_recognizer.review_contract_recognition', side_effect=lambda _t, result, *_a, **kwargs: result) as review:
+            recognize_contract_file('contract.pdf')
+        self.assertTrue(review.call_args.kwargs['force_review'])
+
+    def test_handwritten_contract_number_replaces_uncertain_local_candidate_only_when_valid(self):
+        document = {
+            'text': CONTRACT_TEXT.replace('HT-2026-001', ''), 'pdf_type': '扫描合同',
+            'source_type': '扫描PDF OCR', 'blocks': [],
+        }
+        with patch('src.models.contract_recognizer.extract_document_content', return_value=document), \
+                patch('src.models.contract_recognizer.review_contract_recognition', side_effect=lambda _t, result, *_a, **_k: result), \
+                patch('src.models.contract_recognizer.inspect_handwritten_contract_number', return_value={
+                    'value': '手写-2026-01', 'risk': '',
+                }):
+            result = recognize_contract_file('contract.pdf')
+
+        self.assertEqual(result['contract_no'], '手写-2026-01')
+        self.assertNotIn('合同编号未识别', result['_recognition_risks'])
+
+    def test_unresolved_handwritten_number_keeps_local_result_and_records_risk(self):
+        document = {
+            'text': CONTRACT_TEXT.replace('HT-2026-001', ''), 'pdf_type': '扫描合同',
+            'source_type': '扫描PDF OCR', 'blocks': [],
+        }
+        with patch('src.models.contract_recognizer.extract_document_content', return_value=document), \
+                patch('src.models.contract_recognizer.review_contract_recognition', side_effect=lambda _t, result, *_a, **_k: result), \
+                patch('src.models.contract_recognizer.inspect_handwritten_contract_number', return_value={
+                    'value': '', 'risk': '合同编号疑似手写，需人工核验（AI复核未启用）',
+                }):
+            result = recognize_contract_file('contract.pdf')
+
+        self.assertNotIn('contract_no', result)
+        self.assertIn('合同编号疑似手写，需人工核验（AI复核未启用）', result['_recognition_risks'])
+
+    def test_contract_number_crop_detects_blank_and_written_content(self):
+        blank = Image.new('L', (300, 90), 255)
+        written = blank.copy()
+        ImageDraw.Draw(written).line((80, 45, 220, 45), fill=30, width=5)
+
+        self.assertFalse(crop_has_written_content(blank))
+        self.assertTrue(crop_has_written_content(written))
+
+    def test_contract_number_rect_uses_area_to_right_of_label(self):
+        rect = find_contract_number_rect([
+            {'text': '合同编号：', 'x': 100, 'y': 120, 'width': 120, 'height': 24},
+        ], (1200, 1600))
+
+        self.assertIsNotNone(rect)
+        self.assertGreater(rect[0], 100)
+        self.assertGreater(rect[2], rect[0])
 
     def test_recognition_can_be_disabled_in_app_settings(self):
         with patch(

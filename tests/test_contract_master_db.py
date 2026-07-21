@@ -3,6 +3,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -12,6 +13,7 @@ if PROJECT_ROOT not in sys.path:
 from src.models.db_manager import DatabaseManager
 from src.views.contract_master_view import (
     build_recognition_message,
+    ContractMasterView,
     can_confirm_dangerous_delete,
     contract_list_values,
     dangerous_delete_countdown_message,
@@ -20,7 +22,10 @@ from src.views.contract_master_view import (
     parse_contract_amount_origin,
     parse_project_period_id,
     format_amount_wan,
+    map_recognition_risks_to_fields,
+    open_contract_review_attachment,
     resolve_batch_contract_no,
+    resolve_contract_review_attachment,
     resolve_contract_file_id,
     summarize_recognition,
     sort_contract_rows,
@@ -181,6 +186,15 @@ class ContractMasterDbTest(unittest.TestCase):
             1,
         )
 
+    def test_recognition_risk_summary_is_persisted_for_batch_review_tooltip(self):
+        contract_id = self.insert_contract()
+        summary = '合同编号未识别；扫描合同，请核验 OCR 结果'
+        self.db.execute_write(
+            'UPDATE contract_master SET ocr_review_status = ?, recognition_risk_summary = ? WHERE contract_id = ?',
+            (0, summary, contract_id),
+        )
+        self.assertEqual(self.get_contract(contract_id)['recognition_risk_summary'], summary)
+
     def test_find_contracts_by_name_finds_same_name_and_can_exclude_current(self):
         contract_id = self.insert_contract(contract_name='Repeated Contract')
 
@@ -212,6 +226,85 @@ class ContractMasterDbTest(unittest.TestCase):
 
 
 class ContractMasterViewLogicTest(unittest.TestCase):
+    def test_in_system_review_attachment_rejects_missing_files_before_opening_dialog(self):
+        with self.assertRaises(FileNotFoundError):
+            open_contract_review_attachment(None, 'C:/missing-contract.pdf')
+
+    def test_review_attachment_prefers_unsaved_selected_file(self):
+        attachment = resolve_contract_review_attachment(
+            file_path='C:/contracts/new-contract.pdf',
+            existing_file_id=99,
+            contract_id=10,
+            attachment_getter=MagicMock(),
+            attachments_lister=MagicMock(),
+        )
+
+        self.assertEqual(attachment, {
+            'file_path': 'C:/contracts/new-contract.pdf',
+            'file_name': 'new-contract.pdf',
+        })
+
+    def test_review_attachment_falls_back_to_latest_contract_attachment(self):
+        latest_attachment = {'file_path': 'C:/managed/latest.docx', 'file_name': 'latest.docx'}
+        attachment = resolve_contract_review_attachment(
+            existing_file_id=99,
+            contract_id=10,
+            attachment_getter=MagicMock(return_value=None),
+            attachments_lister=MagicMock(return_value=[latest_attachment]),
+        )
+
+        self.assertEqual(attachment, latest_attachment)
+
+    def test_recognition_risk_mapping_separates_field_and_general_risks(self):
+        matched, general = map_recognition_risks_to_fields([
+            '合同编号未识别',
+            '甲方/发包人存在多个候选',
+            '原始合同金额存在接近候选',
+            '扫描合同，请核验 OCR 结果',
+            '可用文本较少，字段依据不足',
+        ])
+
+        self.assertEqual(
+            matched,
+            [
+                ('合同编号', '合同编号未识别'),
+                ('甲方单位', '甲方/发包人存在多个候选'),
+                ('原始金额', '原始合同金额存在接近候选'),
+            ],
+        )
+        self.assertEqual(general, ['扫描合同，请核验 OCR 结果', '可用文本较少，字段依据不足'])
+
+    def test_batch_import_insert_includes_risk_summary_with_matching_parameter_count(self):
+        view = ContractMasterView.__new__(ContractMasterView)
+        fake_db = MagicMock()
+        fake_db.find_contracts_by_name.return_value = []
+        fake_db.execute_write.return_value = 42
+        recognized = {
+            'contract_name': 'OCR 合同',
+            'contract_party_a': '甲方公司',
+            'contract_party_b': '乙方公司',
+            'sign_date': '2026-07-17',
+            'contract_amount_origin': '1000',
+            '_recognition_risks': ['合同编号未识别', '扫描合同，请核验 OCR 结果'],
+        }
+        with patch('src.views.contract_master_view.db', fake_db), \
+                patch('src.views.contract_master_view.load_app_settings', return_value={
+                    'require_manual_ocr_review': False, 'warn_low_confidence': False,
+                }), \
+                patch('src.views.contract_master_view.create_attachment_record', return_value={
+                    'attachment_id': 99,
+                }):
+            contract_id = view.create_contract_from_recognition('C:/contracts/scan.pdf', recognized, 7)
+
+        self.assertEqual(contract_id, 42)
+        insert_sql, insert_params = fake_db.execute_write.call_args_list[0].args
+        self.assertEqual(insert_sql.count('?'), 20)
+        self.assertEqual(len(insert_params), 20)
+        self.assertEqual(insert_params[0], '识别失败，需手工填报')
+        self.assertEqual(insert_params[16], 0)
+        self.assertEqual(insert_params[17], '合同编号未识别；扫描合同，请核验 OCR 结果')
+        self.assertEqual(insert_params[18], 2)
+
     def test_dangerous_delete_countdown_only_enables_at_zero(self):
         self.assertFalse(can_confirm_dangerous_delete(1))
         self.assertTrue(can_confirm_dangerous_delete(0))

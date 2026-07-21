@@ -43,8 +43,10 @@ class CrossPeriodStatisticsTest(unittest.TestCase):
             (self.cross, self.virtual_period, -20),
         )
         self.db.execute_write(
-            'INSERT INTO contract_settlement (contract_id, project_period_id, settlement_amount) VALUES (?, ?, ?)',
-            (self.cross, self.virtual_period, 500),
+            '''INSERT INTO contract_settlement
+               (contract_id, project_period_id, settlement_amount, settlement_type)
+               VALUES (?, ?, ?, ?)''',
+            (self.cross, self.virtual_period, 500, 1),
         )
         self.db.execute_write(
             '''INSERT INTO contract_payment
@@ -114,6 +116,20 @@ class CrossPeriodStatisticsTest(unittest.TestCase):
         self.assertEqual(float(cross_row['application_amount']), 40)
         self.assertEqual(float(cross_row['output_amount_confirmed']), 48)
         self.assertEqual(float(cross_row['paid_amount']), 40)
+
+    def test_final_settlement_drives_cross_period_dynamic_amount(self):
+        self.db.execute_write(
+            '''INSERT INTO contract_settlement
+               (contract_id, project_period_id, settlement_amount, settlement_type)
+               VALUES (?, ?, ?, ?)''',
+            (self.cross, self.virtual_period, 900, 2),
+        )
+        self.db.refresh_contract_rollups(self.cross)
+        rows = self.db.get_contract_statistics_rows(
+            statistics_scope='project_period', project_period_id=self.period_a,
+        )
+        cross_row = next(row for row in rows if row['contract_no'] == 'CR-1')
+        self.assertEqual(float(cross_row['contract_amount_dynamic']), 360)
 
     def test_cross_project_allocations_are_counted_in_each_target_project_only(self):
         target_project_period = self.db.execute_write(

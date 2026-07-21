@@ -3,3 +3,4 @@ openpyxl>=3.1,<4
 tkinterweb>=4.25,<5
 ttkbootstrap>=1.20,<2
 Pillow>=10,<13
+python-docx>=1.1,<2

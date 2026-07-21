@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS contract_master (
     recognition_status        INTEGER DEFAULT 0,  -- 0=待识别, 1=识别中, 2=识别成功, 3=识别失败
     recognition_confidence    DECIMAL(5,2),
     ocr_review_status         INTEGER,            -- NULL=不适用, 0=待人工复核, 1=已复核
+    recognition_risk_summary  TEXT,               -- 自动识别风险摘要，供人工复核提示使用
     data_source               INTEGER DEFAULT 1,  -- 1=人工录入, 2=自动识别
     created_at                DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at                DATETIME DEFAULT CURRENT_TIMESTAMP,

@@ -3,12 +3,14 @@ import os
 import tempfile
 import json
 from unittest.mock import patch
+from PIL import Image
 
 from src.models.ai_contract_reviewer import (
     PROVIDER_PRESETS,
     load_ai_review_settings,
     parse_review_response,
     review_contract_recognition,
+    review_handwritten_contract_number,
     should_ai_review,
     save_ai_review_settings,
     test_ai_review_connection,
@@ -97,6 +99,34 @@ class AiContractReviewerTest(unittest.TestCase):
         }
         with patch('src.models.ai_contract_reviewer.request_chat_completion', return_value={'model': 'agnes-2.0-flash'}):
             self.assertEqual(test_ai_review_connection(settings), 'agnes-2.0-flash')
+
+    def test_handwritten_number_review_sends_only_image_message_and_parses_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = os.path.join(directory, 'number.png')
+            Image.new('RGB', (32, 16), 'white').save(image_path)
+            with patch('src.models.ai_contract_reviewer.load_ai_review_settings', return_value={
+                'enabled': True, 'api_key': 'sk-test', 'model': 'vision-test',
+                'base_url': 'https://example.test',
+            }), patch(
+                'src.models.ai_contract_reviewer.call_chat_completion', return_value='{"contract_no":"HT-2026-001"}'
+            ) as completion:
+                value, error = review_handwritten_contract_number(image_path, 'HT-2026-00?')
+
+        self.assertEqual(value, 'HT-2026-001')
+        self.assertEqual(error, '')
+        messages = completion.call_args.kwargs['messages']
+        self.assertEqual(messages[1]['content'][1]['type'], 'image_url')
+        self.assertNotIn('完整合同', messages[1]['content'][0]['text'])
+
+    def test_handwritten_number_review_never_calls_ai_when_disabled(self):
+        with patch('src.models.ai_contract_reviewer.load_ai_review_settings', return_value={
+            'enabled': False, 'api_key': '', 'model': 'qwen-plus', 'base_url': 'https://example.test',
+        }), patch('src.models.ai_contract_reviewer.call_chat_completion') as completion:
+            value, error = review_handwritten_contract_number('not-used.png')
+
+        self.assertEqual(value, '')
+        self.assertIn('未启用', error)
+        completion.assert_not_called()
 
     def test_provider_api_keys_are_stored_in_credential_store_not_json(self):
         with tempfile.TemporaryDirectory() as directory:

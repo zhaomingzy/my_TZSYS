@@ -3,10 +3,9 @@ import shutil
 from datetime import datetime
 
 from src.models.db_manager import db as default_db
+from src.runtime_paths import data_path
 
-
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-DEFAULT_UPLOAD_DIR = os.path.join(PROJECT_ROOT, 'data', 'files')
+DEFAULT_UPLOAD_DIR = data_path('files')
 
 FILE_TYPE_MAP = {
     '.pdf': 'PDF',

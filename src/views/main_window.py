@@ -28,6 +28,7 @@ from src.views.project_period_suggestions import (
     move_suggestion_index,
 )
 from src.views.ui_theme import COLORS, apply_action_button_hierarchy, apply_app_style
+from src.runtime_paths import resource_path
 
 
 class MainWindow:
@@ -55,7 +56,11 @@ class MainWindow:
             ttkb.Style(theme='cosmo')
         elif bootstrap_style.theme.name != 'cosmo':
             bootstrap_style.theme_use('cosmo')
-        self.root.title('地产成本台账管理系统')
+        self.root.title('地产成本综合台账管理系统V1.1')
+        try:
+            self.root.iconbitmap(resource_path('assets', 'app.ico'))
+        except tk.TclError:
+            pass
         self.root.geometry('1400x800')
         self.root.minsize(1080, 620)
         apply_app_style(self.root)
@@ -81,7 +86,7 @@ class MainWindow:
 
         brand = ttk.Frame(self.toolbar, style='Toolbar.TFrame')
         brand.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, 24))
-        ttk.Label(brand, text='地产成本台账管理系统', style='AppTitle.TLabel').pack(anchor='w')
+        ttk.Label(brand, text='地产成本综合台账管理系统V1.1', style='AppTitle.TLabel').pack(anchor='w')
         ttk.Label(brand, text='合同成本集中管理 · 过程记录可追溯', style='AppSubtitle.TLabel').pack(anchor='w', pady=(2, 0))
 
         self.search_var = tk.StringVar()

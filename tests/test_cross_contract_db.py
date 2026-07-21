@@ -90,8 +90,10 @@ class CrossContractDbTest(unittest.TestCase):
             (contract_id, self.period_1, -5),
         )
         self.db.execute_write(
-            'INSERT INTO contract_settlement (contract_id, project_period_id, settlement_amount) VALUES (?, ?, ?)',
-            (contract_id, self.period_1, 40),
+            '''INSERT INTO contract_settlement
+               (contract_id, project_period_id, settlement_amount, settlement_type)
+               VALUES (?, ?, ?, ?)''',
+            (contract_id, self.period_1, 40, 1),
         )
         self.db.execute_write(
             '''INSERT INTO contract_payment

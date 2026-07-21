@@ -5,11 +5,10 @@ import os
 import shutil
 import sqlite3
 from datetime import datetime
+from src.runtime_paths import data_path
 
-
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-DATA_DIR = os.path.join(PROJECT_ROOT, 'data')
-SETTINGS_PATH = os.path.join(DATA_DIR, 'app_settings.json')
+DATA_DIR = data_path()
+SETTINGS_PATH = data_path('app_settings.json')
 DEFAULT_SETTINGS = {
     'config_version': 1,
     'contract_recognition_enabled': True,

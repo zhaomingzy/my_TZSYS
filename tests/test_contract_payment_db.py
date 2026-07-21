@@ -387,6 +387,8 @@ class ContractPaymentDbTest(unittest.TestCase):
         self.assertEqual(float(detail['contract_amount_dynamic']), 1000)
         self.assertEqual(float(detail['contract_paid_amount']), 88.80)
         self.assertEqual(float(detail['contract_output_amount_confirmed']), 95.60)
+        self.assertAlmostEqual(float(detail['before_payment_paid_ratio']), 0.0)
+        self.assertAlmostEqual(float(detail['contract_cumulative_paid_ratio']), 0.0888)
 
     def test_payment_list_values_and_sorting_use_row_data(self):
         first_id = save_contract_payment(
@@ -412,10 +414,12 @@ class ContractPaymentDbTest(unittest.TestCase):
                 'payment_batch_no',
                 'current_application_amount',
                 'cumulative_paid_amount',
+                'before_payment_paid_ratio',
+                'contract_cumulative_paid_ratio',
                 'cumulative_confirmed_output_amount',
             ),
         )
-        self.assertEqual(values, (first_id, '第一次', '¥9.00', '¥9.00', '¥95.60'))
+        self.assertEqual(values, (first_id, '第一次', '¥9.00', '¥9.00', '0.00%', '0.90%', '¥95.60'))
 
         detail = get_payment_detail(self.db, first_id)
         self.assertEqual(

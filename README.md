@@ -102,17 +102,35 @@ python -m compileall -q main.py src scripts tests
 
 ## 打包说明
 
-当前仓库未强制依赖 PyInstaller，且网络受限环境下不要主动安装依赖。若本机已经安装 PyInstaller，可在项目根目录尝试：
+正式交付采用 PyInstaller `onedir` 加 Inno Setup。源码运行时数据仍位于项目的 `data`；打包运行时数据库、附件、日志和设置位于：
 
-```bat
-pyinstaller --noconfirm --windowed --name 地产成本台账管理系统 --add-data "db_schema.sql;." main.py
+```text
+C:\ProgramData\地产成本台账管理系统
 ```
 
-打包后需要重点验证：
+构建前将可再分发依赖放入（该目录不会提交 Git）：
 
-- 首次启动能创建 `data/ledger.db`。
+```text
+packaging/vendor/node.exe
+packaging/vendor/node_modules/pdfjs-dist/
+packaging/vendor/poppler/Library/bin/
+```
+
+然后安装固定版本的构建依赖并执行：
+
+```powershell
+python -m pip install -r requirements-build.txt
+powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1 -Version 1.1.0
+```
+
+脚本会重新生成脱敏演示库、构建目录包和安装包，并在 `release` 中生成便携 ZIP、安装程序及 SHA-256 文件。若开发机尚未安装 Inno Setup，可加 `-SkipInstaller` 仅验证 PyInstaller 目录包。
+
+打包后重点验证：
+
+- 首次启动仅在数据库不存在时部署演示库，覆盖升级不覆盖业务数据。
 - 页面导航、增删改查、附件上传路径均正常。
-- `db_schema.sql` 被正确带入可执行程序运行目录。
+- Node、pdfjs-dist、Poppler 和 OCR 脚本均从安装包资源目录加载。
+- 卸载和重新安装后 ProgramData 中的数据库、附件及设置仍保留。
 
 ## 注意事项
 

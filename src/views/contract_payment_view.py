@@ -13,9 +13,10 @@ from tkinter import filedialog, messagebox, ttk
 from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
 from src.models.db_manager import db
 from src.views.contract_selector import SearchableContractSelector
+from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.risk_tooltip import HoverTooltip, TreeviewCellTooltip
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
+from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 
 
 PAYMENT_STATUS = {'待审核': 0, '审核中': 1, '已付款': 2, '已驳回': 3}
@@ -30,9 +31,11 @@ LIST_COLUMNS = (
     'payment_batch_no',
     'before_payment_confirmed_output_amount',
     'before_payment_paid_amount',
+    'before_payment_paid_ratio',
     'current_application_amount',
     'current_confirmed_output_amount',
     'cumulative_paid_amount',
+    'contract_cumulative_paid_ratio',
     'cumulative_confirmed_output_amount',
     'payment_date',
     'updated_at',
@@ -47,9 +50,11 @@ LIST_HEADERS = (
     '批次/期次',
     '付款前累计确认产值',
     '付款前累计已付款',
+    '付款前累计已付款比例',
     '本条实付款',
     '本条确认产值',
     '累计实付款（含本次）',
+    '合同累计预付款比例',
     '累计确认产值（含本次）',
     '付款日期',
     '更新时间',
@@ -59,11 +64,14 @@ NUMERIC_LIST_COLUMNS = {
     'payment_application_id',
     'before_payment_confirmed_output_amount',
     'before_payment_paid_amount',
+    'before_payment_paid_ratio',
     'current_application_amount',
     'current_confirmed_output_amount',
     'cumulative_paid_amount',
+    'contract_cumulative_paid_ratio',
     'cumulative_confirmed_output_amount',
 }
+PERCENTAGE_KEYS = {'before_payment_paid_ratio', 'contract_cumulative_paid_ratio'}
 DATE_LIST_COLUMNS = {'payment_date', 'updated_at'}
 DETAIL_AMOUNT_KEYS = {
     'before_payment_confirmed_output_amount',
@@ -103,6 +111,10 @@ def format_project_period(row):
     if row.get('project_period_code'):
         project_period = f'{project_period} [{row["project_period_code"]}]'
     return project_period
+
+
+def format_percentage(value):
+    return f'{float(value or 0):.2%}'
 
 
 def parse_non_negative_amount(value, field_name):
@@ -151,6 +163,8 @@ def payment_list_values(row, columns=LIST_COLUMNS):
             values.append(format_project_period(row))
         elif column == 'payment_status_label':
             values.append(PAYMENT_STATUS_LABELS.get(row.get('payment_status'), '?'))
+        elif column in PERCENTAGE_KEYS:
+            values.append(format_percentage(row.get(column)))
         elif column in NUMERIC_LIST_COLUMNS and column != 'payment_application_id':
             values.append(format_payment_money(row.get(column)))
         else:
@@ -375,6 +389,13 @@ def get_payment_rows(database):
                pay.current_confirmed_output_amount,
                COALESCE(pay.before_payment_paid_amount, 0)
                    + COALESCE(pay.current_application_amount, 0) AS cumulative_paid_amount,
+               CASE WHEN COALESCE(c.contract_amount_dynamic, 0) > 0
+                    THEN 1.0 * COALESCE(pay.before_payment_paid_amount, 0) / c.contract_amount_dynamic
+                    ELSE 0 END AS before_payment_paid_ratio,
+               CASE WHEN COALESCE(c.contract_amount_dynamic, 0) > 0
+                    THEN 1.0 * (COALESCE(pay.before_payment_paid_amount, 0)
+                          + COALESCE(pay.current_application_amount, 0)) / c.contract_amount_dynamic
+                    ELSE 0 END AS contract_cumulative_paid_ratio,
                COALESCE(pay.before_payment_confirmed_output_amount, 0)
                    + COALESCE(pay.current_confirmed_output_amount, 0) AS cumulative_confirmed_output_amount,
                pay.payment_date, pay.payment_method, pay.payment_status,
@@ -412,6 +433,13 @@ def get_payment_detail(database, payment_application_id):
                c.contract_amount_origin, c.contract_amount_dynamic,
                COALESCE(pay.before_payment_paid_amount, 0)
                    + COALESCE(pay.current_application_amount, 0) AS contract_paid_amount,
+               CASE WHEN COALESCE(c.contract_amount_dynamic, 0) > 0
+                    THEN 1.0 * COALESCE(pay.before_payment_paid_amount, 0) / c.contract_amount_dynamic
+                    ELSE 0 END AS before_payment_paid_ratio,
+               CASE WHEN COALESCE(c.contract_amount_dynamic, 0) > 0
+                    THEN 1.0 * (COALESCE(pay.before_payment_paid_amount, 0)
+                          + COALESCE(pay.current_application_amount, 0)) / c.contract_amount_dynamic
+                    ELSE 0 END AS contract_cumulative_paid_ratio,
                COALESCE(pay.before_payment_confirmed_output_amount, 0)
                    + COALESCE(pay.current_confirmed_output_amount, 0)
                    AS contract_output_amount_confirmed,
@@ -915,6 +943,15 @@ class PaymentEntryDialog:
         return True
 
     def on_save(self):
+        missing = []
+        if not self.contract_selector.get_selected_id():
+            missing.append(self.contract_selector)
+        for key in ('current_application_amount', 'current_confirmed_output_amount'):
+            if not self.fields[key].get().strip():
+                missing.append(self.fields[key])
+        if missing:
+            flash_required_fields(missing)
+            return
         try:
             values = self.collect_values()
             data = validate_payment_values(values)
@@ -1048,6 +1085,8 @@ class ContractPaymentView:
             ]),
             ('汇总结果', [
                 ('合同累计已付款', 'contract_paid_amount'),
+                ('付款前累计已付款比例', 'before_payment_paid_ratio'),
+                ('合同累计预付款比例', 'contract_cumulative_paid_ratio'),
                 ('合同累计确认产值', 'contract_output_amount_confirmed'),
             ]),
             ('记录信息', [
@@ -1142,11 +1181,13 @@ class ContractPaymentView:
         )
         attachment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.attachment_tree.configure(yscrollcommand=attachment_scrollbar.set)
-        self.attachment_tree.bind('<Double-1>', self.on_attachment_double_click)
+        self.attachment_click_controller = AttachmentClickPreviewController(
+            self.attachment_tree, '#1', self.get_attachment_by_item_id, parent=self.parent,
+        )
 
         attachment_actions = ttk.Frame(parent)
         attachment_actions.grid(row=attachment_row + 1, column=1, columnspan=7, sticky=tk.W, padx=4, pady=(0, 4))
-        ttk.Label(attachment_actions, text='双击附件可打开预览').pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(attachment_actions, text='双击文件名使用默认程序打开').pack(side=tk.LEFT, padx=(0, 12))
         ttk.Button(attachment_actions, text='上传附件', command=self.upload_payment_attachment).pack(side=tk.LEFT, padx=4)
         ttk.Button(attachment_actions, text='下载附件', command=self.download_selected_attachment).pack(side=tk.LEFT, padx=4)
         ttk.Button(attachment_actions, text='删除附件', command=self.delete_selected_attachment).pack(side=tk.LEFT, padx=4)
@@ -1219,6 +1260,8 @@ class ContractPaymentView:
             value = detail.get(key)
             if key in PAYMENT_AMOUNT_KEYS:
                 variable.set(format_payment_money(value))
+            elif key in PERCENTAGE_KEYS:
+                variable.set(format_percentage(value))
             elif key in DETAIL_AMOUNT_KEYS:
                 variable.set(format_money(value))
             else:
@@ -1296,6 +1339,9 @@ class ContractPaymentView:
         if not selection:
             return None
         return next((row for row in self.current_attachments if str(row['attachment_id']) == str(selection[0])), None)
+
+    def get_attachment_by_item_id(self, item_id):
+        return next((row for row in self.current_attachments if str(row['attachment_id']) == str(item_id)), None)
 
     def upload_payment_attachment(self):
         if not self.current_id:
