@@ -76,10 +76,10 @@ python -m unittest discover -s tests -v
 python -m compileall -q main.py src scripts tests
 ```
 
-最近一次本地验证结果，执行日期：2026-07-22。
+最近一次本地验证结果，执行日期：2026-07-23。
 
 - `python scripts\validate_database.py`：通过，校验器当前覆盖 11 张核心表与 25 条字典数据；Schema 另含 2 张未纳入校验的表，已列入项目待办。
-- `python -m unittest discover -s tests -v`：通过，269 个测试全部成功。
+- `python -m unittest discover -s tests -v`：通过，281 个测试全部成功。
 - `python -m compileall -q main.py src scripts tests`：通过，Python 源文件可编译。
 
 ## 已接入模块

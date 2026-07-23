@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep generated project knowledge synchronized with the staged implementation.
+set -eu
+
+python scripts/update_project_docs.py --staged
+git add -- docs CHANGELOG.md AI_CONTEXT.md PROJECT_CONTEXT.md
