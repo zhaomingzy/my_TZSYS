@@ -103,6 +103,14 @@ class ContractRecognizerTest(unittest.TestCase):
         self.assertIn('扫描合同，请核验 OCR 结果', risks)
         self.assertIn('甲方/发包人存在多个候选', risks)
 
+    def test_system_number_mode_omits_contract_number_and_its_warning(self):
+        document = {'pdf_type': '电子合同'}
+        risks = build_recognition_risks(
+            '合同名称：测试合同', {'contract_name': '测试合同'}, document,
+            ignored_fields=('contract_no',),
+        )
+        self.assertNotIn('合同编号未识别', risks)
+
     def test_document_blocks_preserve_pdf_page_boundaries(self):
         blocks = build_document_blocks('封面施工合同\f\n合同金额：100元', 'PDF文本解析', '电子合同')
         self.assertEqual(blocks[0]['page'], 1)

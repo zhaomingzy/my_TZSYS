@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS project_period (
     project_name        TEXT    NOT NULL,
     period_name         TEXT,
     project_period_code TEXT,
+    project_code        TEXT,
+    period_code         TEXT,
     is_virtual_cross_period INTEGER DEFAULT 0,  -- 1=系统生成的跨期虚拟分期
     project_period_status INTEGER DEFAULT 1,  -- 1=在建, 2=完工, 3=终止
     remark              TEXT,
@@ -24,6 +26,23 @@ CREATE TABLE IF NOT EXISTS project_period (
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_period_code ON project_period(project_period_code);
+CREATE INDEX IF NOT EXISTS idx_project_period_split_code
+ON project_period(project_code, period_code);
+
+-- 永久编号登记：删除业务记录后仍保留号码，以支持占位/补位策略。
+CREATE TABLE IF NOT EXISTS number_registry (
+    registry_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    number_type    TEXT NOT NULL CHECK(number_type IN ('contract', 'supplement')),
+    prefix         TEXT NOT NULL,
+    sequence_no    INTEGER NOT NULL CHECK(sequence_no > 0),
+    record_id      INTEGER,
+    status         TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'deleted')),
+    created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(number_type, prefix, sequence_no)
+);
+CREATE INDEX IF NOT EXISTS idx_number_registry_record
+ON number_registry(number_type, record_id);
 CREATE INDEX IF NOT EXISTS idx_project_period_virtual ON project_period(is_virtual_cross_period);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_period_virtual_project
 ON project_period(project_name)

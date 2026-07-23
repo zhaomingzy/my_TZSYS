@@ -32,6 +32,12 @@ from src.runtime_paths import resource_path
 
 
 class MainWindow:
+    # These pages have dense, similarly structured ledger layouts.  Keeping
+    # their widgets alive removes the visible re-layout caused by rebuilding
+    # every field and Treeview on each navigation.
+    CACHED_VIEW_KEYS = frozenset({
+        'contract', 'cross', 'supplement', 'change', 'settlement', 'payment',
+    })
     SEARCH_PLACEHOLDERS = {
         'dashboard': '请输入项目名称或分期名称',
         'export_center': '请输入项目名称或分期名称',
@@ -190,6 +196,11 @@ class MainWindow:
         content_viewport.grid(row=1, column=0, sticky='nsew')
         content_viewport.columnconfigure(0, weight=1)
         content_viewport.rowconfigure(0, weight=1)
+        # Preserve the canvas viewport while scrollbars toggle.  Without these
+        # reserved gutters, a tall ledger first lays out at the wider size and
+        # then shifts its fields left when the vertical scrollbar appears.
+        content_viewport.columnconfigure(1, minsize=18)
+        content_viewport.rowconfigure(1, minsize=18)
 
         self.content_canvas = tk.Canvas(
             content_viewport,
@@ -230,13 +241,21 @@ class MainWindow:
         # 默认进入高频业务模块，项目分期作为低频主数据维护入口放在导航底部。
         self.current_view = None
         self.current_view_instance = None
+        self._active_view_host = None
+        self._view_cache = {}
+        self._dirty_cached_views = set()
+        self._content_sync_after_id = None
+        self._database_change_count = self._get_database_change_count()
         self.switch_view('dashboard')
 
     def switch_view(self, view_key):
         """切换视图"""
-        # 清除旧视图
-        for child in self.content_body.winfo_children():
-            child.destroy()
+        self._mark_cached_views_dirty_if_database_changed()
+        if view_key == self.current_view:
+            self._refresh_cached_view_if_dirty(view_key)
+            return
+
+        self._hide_active_view()
 
         page_meta = {
             'dashboard': ('仪表看板', '按项目分期与业务状态查看合同规模、金额进度和图表'),
@@ -259,38 +278,15 @@ class MainWindow:
         self.content_hint_var.set(hint)
 
         self._hide_suggestions()
-        self.current_view_instance = None
-        if view_key == 'dashboard':
-            self.current_view_instance = DashboardView(self.content_body)
-        elif view_key == 'project_period':
-            self.current_view_instance = ProjectPeriodView(self.content_body)
-        elif view_key == 'contract':
-            self.current_view_instance = ContractMasterView(self.content_body)
-        elif view_key == 'cross':
-            self.current_view_instance = ContractCrossView(self.content_body)
-        elif view_key == 'supplement':
-            self.current_view_instance = ContractSupplementView(self.content_body)
-        elif view_key == 'change':
-            self.current_view_instance = ContractChangeView(self.content_body)
-        elif view_key == 'settlement':
-            self.current_view_instance = ContractSettlementView(self.content_body)
-        elif view_key == 'payment':
-            self.current_view_instance = ContractPaymentView(self.content_body)
-        elif view_key == 'export_center':
-            self.current_view_instance = ExportCenterView(self.content_body)
-        elif view_key == 'help':
-            self.current_view_instance = HelpView(self.content_body, navigate=self.switch_view)
-        elif view_key == 'settings':
-            self.current_view_instance = SettingsView(self.content_body)
-        else:
-            # 未实现的页面显示占位
-            ttk.Label(self.content_body, text=f'页面 [{view_key}] 开发中...',
-                     font=('Microsoft YaHei', 14)).pack(expand=True)
+        self._active_view_host, self.current_view_instance, created = self._get_view(view_key)
+        self._active_view_host.pack(fill=tk.BOTH, expand=True)
+        if created:
+            apply_action_button_hierarchy(self._active_view_host)
+        self._refresh_cached_view_if_dirty(view_key)
 
         self.current_view = view_key
         for key, button in self.nav_buttons.items():
             button.configure(style='Active.Nav.TButton' if key == view_key else 'Nav.TButton')
-        apply_action_button_hierarchy(self.content_body)
         self._update_search_placeholder()
         self._apply_context_search()
         self.content_canvas.xview_moveto(0)
@@ -298,7 +294,80 @@ class MainWindow:
         if view_key == 'dashboard':
             self.root.after_idle(lambda view=self.current_view_instance: self._activate_dashboard_view(view))
         else:
-            self.root.after_idle(self._sync_content_size)
+            self._request_content_size_sync()
+
+    def _get_view(self, view_key):
+        """Return a view host and instance, reusing only high-frequency ledgers."""
+        cached = view_key in self.CACHED_VIEW_KEYS
+        if cached and view_key in self._view_cache:
+            host, view = self._view_cache[view_key]
+            return host, view, False
+
+        host = ttk.Frame(self.content_body)
+        if view_key == 'dashboard':
+            view = DashboardView(host)
+        elif view_key == 'project_period':
+            view = ProjectPeriodView(host)
+        elif view_key == 'contract':
+            view = ContractMasterView(host)
+        elif view_key == 'cross':
+            view = ContractCrossView(host)
+        elif view_key == 'supplement':
+            view = ContractSupplementView(host)
+        elif view_key == 'change':
+            view = ContractChangeView(host)
+        elif view_key == 'settlement':
+            view = ContractSettlementView(host)
+        elif view_key == 'payment':
+            view = ContractPaymentView(host)
+        elif view_key == 'export_center':
+            view = ExportCenterView(host)
+        elif view_key == 'help':
+            view = HelpView(host, navigate=self.switch_view)
+        elif view_key == 'settings':
+            view = SettingsView(host)
+        else:
+            ttk.Label(host, text=f'页面 [{view_key}] 开发中...', font=('Microsoft YaHei', 14)).pack(expand=True)
+            view = None
+        if cached:
+            self._view_cache[view_key] = (host, view)
+        return host, view, True
+
+    def _hide_active_view(self):
+        if self._active_view_host is None:
+            return
+        if self.current_view in self.CACHED_VIEW_KEYS:
+            self._active_view_host.pack_forget()
+        else:
+            self._active_view_host.destroy()
+        self._active_view_host = None
+
+    def _get_database_change_count(self):
+        """Read SQLite's connection-local mutation counter without issuing writes."""
+        try:
+            return db.connect().total_changes
+        except Exception:
+            return None
+
+    def _mark_cached_views_dirty_if_database_changed(self):
+        current_count = self._get_database_change_count()
+        if current_count is None:
+            return
+        if self._database_change_count is not None and current_count != self._database_change_count:
+            self._dirty_cached_views.update(self._view_cache)
+        self._database_change_count = current_count
+
+    def _refresh_cached_view_if_dirty(self, view_key):
+        if view_key not in self._dirty_cached_views:
+            return
+        cached = self._view_cache.get(view_key)
+        if cached is None:
+            return
+        _host, view = cached
+        refresh = getattr(view, 'refresh', None)
+        if callable(refresh):
+            refresh()
+        self._dirty_cached_views.discard(view_key)
 
     def _activate_dashboard_view(self, view):
         """Size the dashboard viewport before its first HTML render.
@@ -311,12 +380,22 @@ class MainWindow:
             return
         self._sync_content_size()
         view.activate()
-        self.root.after_idle(self._sync_content_size)
+        self._request_content_size_sync()
 
     def _update_content_scrollregion(self, _event=None):
-        self._sync_content_size()
+        self._request_content_size_sync()
 
     def _resize_content_window(self, _event=None):
+        self._request_content_size_sync()
+
+    def _request_content_size_sync(self):
+        """Coalesce geometry bursts from a page switch into one canvas resize."""
+        if self._content_sync_after_id is not None:
+            return
+        self._content_sync_after_id = self.root.after_idle(self._run_content_size_sync)
+
+    def _run_content_size_sync(self):
+        self._content_sync_after_id = None
         self._sync_content_size()
 
     def _sync_content_size(self):

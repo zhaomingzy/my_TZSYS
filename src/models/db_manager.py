@@ -1,6 +1,7 @@
 ﻿import sqlite3
 import os
 from datetime import date
+import re
 from src.utils.project_period_search import project_period_keyword_matches
 from src.runtime_paths import data_path, resource_path
 
@@ -185,6 +186,7 @@ class DatabaseManager:
         conn = self._connection
         self._migrate_dict_config_if_needed(conn)
         self._ensure_virtual_cross_period_column(conn)
+        self._ensure_project_period_code_columns(conn)
         self._ensure_contract_settlement_required_column(conn)
         self._ensure_contract_cost_category_column(conn)
         deleted_attachment_paths = self._ensure_contract_settlement_type_column(conn)
@@ -196,6 +198,7 @@ class DatabaseManager:
         with open(SCHEMA_PATH, 'r', encoding='utf-8') as schema_file:
             conn.executescript(schema_file.read())
 
+        self._migrate_project_period_codes(conn)
         self._migrate_existing_cross_contract_periods(conn)
         conn.execute('PRAGMA foreign_keys = ON')
         conn.commit()
@@ -213,6 +216,73 @@ class DatabaseManager:
             conn.execute(
                 'ALTER TABLE project_period ADD COLUMN is_virtual_cross_period INTEGER DEFAULT 0'
             )
+
+    def _ensure_project_period_code_columns(self, conn):
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_period'"
+        ).fetchone()
+        if not table_exists:
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(project_period)').fetchall()}
+        if 'project_code' not in columns:
+            conn.execute('ALTER TABLE project_period ADD COLUMN project_code TEXT')
+        if 'period_code' not in columns:
+            conn.execute('ALTER TABLE project_period ADD COLUMN period_code TEXT')
+
+    def _migrate_project_period_codes(self, conn):
+        """Populate split codes once without truncating or overwriting confirmed values."""
+        rows = conn.execute(
+            '''SELECT project_period_id, project_name, project_period_code,
+                      project_code, period_code, COALESCE(is_virtual_cross_period, 0) AS is_virtual
+               FROM project_period ORDER BY project_period_id'''
+        ).fetchall()
+        ordinary_by_project = {}
+        for row in rows:
+            if not row['is_virtual'] and row['project_code']:
+                ordinary_by_project.setdefault(row['project_name'], row['project_code'])
+        for row in rows:
+            legacy = str(row['project_period_code'] or '').strip()
+            if row['is_virtual']:
+                project_code = row['project_code'] or ordinary_by_project.get(row['project_name'])
+                if not project_code and legacy.upper().endswith(('-CROSS', '-KQ')):
+                    project_code = legacy.rsplit('-', 1)[0]
+                if not self._is_valid_period_code(project_code):
+                    project_code = self._next_virtual_project_code(conn)
+                period_code = 'KQ'
+                compatibility_code = f'{project_code}-KQ'
+                conn.execute(
+                    '''UPDATE project_period
+                       SET project_code=?, period_code=?, project_period_code=?
+                       WHERE project_period_id=?''',
+                (project_code or None, period_code, compatibility_code, row['project_period_id']),
+                )
+                continue
+            if row['project_code'] or row['period_code']:
+                continue
+            if '-' in legacy:
+                project_code, period_code = legacy.rsplit('-', 1)
+            else:
+                project_code, period_code = legacy or None, None
+            conn.execute(
+                'UPDATE project_period SET project_code=?, period_code=? WHERE project_period_id=?',
+                (project_code or None, period_code or None, row['project_period_id']),
+            )
+
+    @staticmethod
+    def _is_valid_period_code(value):
+        return bool(re.fullmatch(r'[A-Z0-9]{1,4}', str(value or '').strip()))
+
+    def _next_virtual_project_code(self, conn):
+        """Return an unused 1-4 character code for a virtual-only project."""
+        occupied = {
+            str(row['project_code'] or '').strip().upper()
+            for row in conn.execute('SELECT project_code FROM project_period').fetchall()
+        }
+        for number in range(1, 4096):
+            candidate = f'V{number:03X}'
+            if candidate not in occupied:
+                return candidate
+        raise ValueError('无法为虚拟跨期分期分配项目编码')
 
     def _ensure_contract_settlement_required_column(self, conn):
         table_exists = conn.execute(
@@ -390,12 +460,21 @@ class DatabaseManager:
         ).fetchone()
         if row:
             return row['project_period_id']
+        source = conn.execute(
+            '''SELECT project_code FROM project_period
+               WHERE project_name=? AND COALESCE(is_virtual_cross_period,0)=0
+               AND project_code IS NOT NULL ORDER BY project_period_id LIMIT 1''', (project_name,)
+        ).fetchone()
+        project_code = source['project_code'] if source else None
+        if not self._is_valid_period_code(project_code):
+            project_code = self._next_virtual_project_code(conn)
         cursor = conn.execute(
             '''INSERT INTO project_period (
-                   project_name, period_name, project_period_code,
+                   project_name, period_name, project_period_code, project_code, period_code,
                    is_virtual_cross_period, project_period_status, remark
-               ) VALUES (?, ?, ?, ?, ?, ?)''',
-            (project_name, '跨期', f'{project_name}-CROSS', 1, 1, '系统自动生成的跨期虚拟分期'),
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+            (project_name, '跨期', f'{project_code}-KQ', project_code, 'KQ',
+             1, 1, '系统自动生成的跨期虚拟分期'),
         )
         return cursor.lastrowid
 
@@ -517,7 +596,7 @@ class DatabaseManager:
     def get_project_periods(self, include_inactive=True, include_virtual=False, project_name=None):
         """Return project periods for selectors and ledger references."""
         sql = '''
-            SELECT project_period_id, project_name, period_name, project_period_code,
+            SELECT project_period_id, project_name, period_name, project_period_code, project_code, period_code,
                    is_virtual_cross_period, project_period_status, remark
             FROM project_period
         '''
@@ -538,7 +617,7 @@ class DatabaseManager:
 
     def get_project_period(self, project_period_id):
         rows = self.execute_query(
-            '''SELECT project_period_id, project_name, period_name, project_period_code,
+            '''SELECT project_period_id, project_name, period_name, project_period_code, project_code, period_code,
                       is_virtual_cross_period, project_period_status, remark
                FROM project_period
                WHERE project_period_id = ?''',
@@ -841,6 +920,28 @@ class DatabaseManager:
         )
         return rows[0] if rows else None
 
+    def get_contract_master_list_rows(self):
+        """Return the persisted master-list projection without recalculating rollups.
+
+        Contract saves already refresh their affected contract's rollups.  Keeping this
+        read path side-effect free is important: opening the ledger is a navigation
+        action and must not turn into one full write transaction per contract.
+        """
+        return self.execute_query(
+            '''SELECT c.contract_id, c.contract_no, c.contract_name, c.contract_party_b,
+                      COALESCE(p.project_name, '') AS project_name,
+                      COALESCE(p.period_name, '') AS period_name,
+                      COALESCE(p.project_name, '') || CASE WHEN COALESCE(p.period_name, '') = '' THEN '' ELSE ' / ' || p.period_name END AS project_period,
+                      COALESCE(c.cost_category, '建安成本') AS cost_category,
+                      c.sign_date, c.contract_amount_origin, c.contract_amount_dynamic,
+                      CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束'
+                        WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END AS performance_status,
+                      c.created_at, c.updated_at, c.ocr_review_status, c.recognition_risk_summary
+               FROM contract_master c
+               LEFT JOIN project_period p ON p.project_period_id = c.project_period_id
+               ORDER BY c.contract_id DESC'''
+        )
+
     def get_contract_statistics_rows(
         self,
         statistics_scope='project_period',
@@ -850,9 +951,11 @@ class DatabaseManager:
         performance_status=None,
         settlement_status=None,
         cost_category=None,
+        refresh_rollups=True,
     ):
         """Return normalized contract rows for contract- or project-period statistics."""
-        self.refresh_contract_rollups()
+        if refresh_rollups:
+            self.refresh_contract_rollups()
         if statistics_scope not in ('contract', 'project_period'):
             raise ValueError('统计口径必须为 contract 或 project_period')
 
@@ -1168,7 +1271,6 @@ class DatabaseManager:
         """
         del rollup_options
         self.refresh_contract_rollups()
-
         selected_fields = list(selected_fields or [])
         field_map = {field['key']: field for field in CONTRACT_EXPORT_FIELDS}
         unknown_fields = [key for key in selected_fields if key not in field_map]

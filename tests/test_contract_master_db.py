@@ -195,6 +195,23 @@ class ContractMasterDbTest(unittest.TestCase):
         )
         self.assertEqual(self.get_contract(contract_id)['recognition_risk_summary'], summary)
 
+    def test_master_list_projection_is_read_only_and_includes_display_fields(self):
+        contract_id = self.insert_contract(contract_no='HT-LIST-001', contract_name='列表加载合同')
+        self.db.execute_write(
+            'UPDATE contract_master SET contract_amount_dynamic = ?, recognition_risk_summary = ? WHERE contract_id = ?',
+            (1288.5, '请核验合同编号', contract_id),
+        )
+
+        before = self.get_contract(contract_id)['updated_at']
+        rows = self.db.get_contract_master_list_rows()
+        after = self.get_contract(contract_id)['updated_at']
+
+        self.assertEqual(before, after)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['project_period'], 'Project Alpha / Phase 1')
+        self.assertEqual(float(rows[0]['contract_amount_dynamic']), 1288.5)
+        self.assertEqual(rows[0]['recognition_risk_summary'], '请核验合同编号')
+
     def test_find_contracts_by_name_finds_same_name_and_can_exclude_current(self):
         contract_id = self.insert_contract(contract_name='Repeated Contract')
 

@@ -15,6 +15,8 @@ from tkinter import filedialog, messagebox, ttk
 from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
 from src.models.contract_recognizer import recognize_contract_file
 from src.models.db_manager import db
+from src.services.app_settings import load_app_settings
+from src.services.contract_numbering import allocate as allocate_number, bind as bind_number, format_sequence, mark_deleted, next_sequence, registration as number_registration
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
@@ -301,10 +303,14 @@ def delete_contract_supplement(database, supplement_id):
         'SELECT contract_id FROM contract_supplement WHERE supplement_id = ?',
         (supplement_id,),
     )
-    database.execute_write(
-        'DELETE FROM contract_supplement WHERE supplement_id = ?',
-        (supplement_id,),
-    )
+    conn = database.connect()
+    try:
+        conn.execute('BEGIN')
+        mark_deleted(conn, 'supplement', supplement_id)
+        conn.execute('DELETE FROM contract_supplement WHERE supplement_id = ?', (supplement_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback(); raise
     if rows:
         database.refresh_contract_rollups(rows[0]['contract_id'])
 
@@ -456,6 +462,8 @@ class SupplementEntryDialog:
         self.file_path = None
         self.save_attachment_choice = None
         self.contract_options = []
+        self.number_settings = load_app_settings()
+        self.system_number_mode = self.number_settings.get('contract_number_mode') == 'system'
         configure_supplement_field_styles()
 
         self.window = tk.Toplevel(parent)
@@ -490,7 +498,7 @@ class SupplementEntryDialog:
                 )
 
         self.contract_options = get_contract_options(db)
-        self.contract_selector = SearchableContractSelector(form, self.contract_options)
+        self.contract_selector = SearchableContractSelector(form, self.contract_options, on_selected=self.on_contract_selected)
         self.contract_selector.grid(row=0, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
 
         for label, row, col in (
@@ -563,6 +571,20 @@ class SupplementEntryDialog:
         self.load_contracts()
         if self.supplement_id:
             self.load_existing_supplement()
+        elif self.system_number_mode:
+            self.fields['补充编号'].configure(state='readonly')
+
+    def on_contract_selected(self, contract_id):
+        if not self.system_number_mode or self.supplement_id:
+            return
+        rows = db.execute_query('SELECT contract_no FROM contract_master WHERE contract_id=?', (contract_id,))
+        value = ''
+        if rows:
+            seq, _reuse = next_sequence(db.connect(), 'supplement', str(contract_id), True)
+            value = f"{rows[0]['contract_no']}-B{format_sequence(seq)}"
+        self.fields['补充编号'].configure(state='normal')
+        self.set_field_value('补充编号', value)
+        self.fields['补充编号'].configure(state='readonly')
 
     def load_contracts(self, selected_id=None):
         self.contract_options = get_contract_options(db)
@@ -594,6 +616,8 @@ class SupplementEntryDialog:
             attachment_name = row.get('file_name') or f'附件ID {self.existing_file_id}'
             self.file_label.config(text=f'当前附件: {attachment_name}')
         self.attachment_status_var.set('附件保存状态：保留已有附件')
+        if number_registration(db.connect(), 'supplement', self.supplement_id):
+            self.fields['补充编号'].configure(state='readonly')
 
     def browse_file(self):
         path = filedialog.askopenfilename(
@@ -726,7 +750,9 @@ class SupplementEntryDialog:
         missing = []
         if not self.contract_selector.get_selected_id():
             missing.append(self.contract_selector)
-        for label in ('补充编号', '补充名称', '补充金额', '签约日期'):
+        for label in ('补充编号', '补充名称', '补充金额', '签订日期'):
+            if label == '补充编号' and self.system_number_mode and not self.supplement_id:
+                continue
             if not self.get_field_value(label):
                 missing.append(self.fields[label])
         if missing:
@@ -734,7 +760,27 @@ class SupplementEntryDialog:
             return
         try:
             values = self.collect_values()
-            supplement_id = save_contract_supplement(db, values, self.supplement_id)
+            if self.system_number_mode and self.supplement_id is None:
+                data = normalize_supplement_values(db, values)
+                contract = db.execute_query('SELECT contract_no FROM contract_master WHERE contract_id=?', (data['contract_id'],))[0]
+                conn = db.connect()
+                try:
+                    conn.execute('BEGIN')
+                    registry_id, sequence_no = allocate_number(conn, 'supplement', str(data['contract_id']), True)
+                    data['supplement_no'] = f"{contract['contract_no']}-B{format_sequence(sequence_no)}"
+                    cursor = conn.execute(
+                        '''INSERT INTO contract_supplement
+                           (contract_id, project_period_id, supplement_no, supplement_name, supplement_type,
+                            supplement_amount, sign_date, effective_date, affects_origin_amount, file_id, status, remark)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                        (data['contract_id'], data['project_period_id'], data['supplement_no'], data['supplement_name'], data['supplement_type'], data['supplement_amount'], data['sign_date'], data['effective_date'], data['affects_origin_amount'], data['file_id'], data['status'], data['remark']),
+                    )
+                    supplement_id = cursor.lastrowid; bind_number(conn, registry_id, supplement_id); conn.commit()
+                except Exception:
+                    conn.rollback(); raise
+                db.refresh_contract_rollups(data['contract_id'])
+            else:
+                supplement_id = save_contract_supplement(db, values, self.supplement_id)
             if self.file_path and self.ensure_attachment_choice():
                 attachment = create_attachment_record(
                     self.file_path,

@@ -17,6 +17,7 @@ from src.services.app_settings import (
     save_app_settings, validate_backup,
 )
 from src.services.credential_store import CredentialStoreError, delete_api_key, read_api_key
+from src.services.contract_numbering import COST_CATEGORIES, compose_number, renumber_system_contracts, system_contract_count, validate_number_settings
 from src.views.ui_theme import TickCheckbutton
 
 
@@ -31,6 +32,8 @@ SETTINGS_SEARCH_ENTRIES = (
      'label': '系统设置 · AI 服务', 'keywords': 'AI 复核 服务商 API Key 模型 地址 凭据', 'detail': 'AI 服务'},
     {'kind': 'settings', 'category': '系统设置', 'target_id': 'ai.credentials',
      'label': '系统设置 · AI 凭据', 'keywords': 'API Key 凭据 替换 清除 Windows 凭据库', 'detail': 'AI 服务'},
+    {'kind': 'settings', 'category': '系统设置', 'target_id': 'numbering',
+     'label': '系统设置 · 合同自动编号', 'keywords': '合同编码 项目编码 分期编码 成本科目 自定义段 顺序号 占位 补位', 'detail': '合同编码'},
     {'kind': 'settings', 'category': '系统设置', 'target_id': 'data',
      'label': '系统设置 · 数据与导出', 'keywords': '数据目录 附件 默认导出目录 备份 恢复', 'detail': '数据与导出'},
     {'kind': 'settings', 'category': '系统设置', 'target_id': 'data.backup',
@@ -73,9 +76,51 @@ class SettingsView:
         TickCheckbutton(recognition, text='低置信度识别结果显示提醒', variable=self.warn_low_confidence_var).pack(anchor=tk.W, pady=2)
         TickCheckbutton(recognition, text='识别导入的合同默认标记为待人工复核', variable=self.manual_review_var).pack(anchor=tk.W, pady=2)
 
+        numbering = ttk.LabelFrame(main, text='合同编码', padding=12)
+        self.search_anchors['numbering'] = numbering
+        numbering.grid(row=1, column=0, sticky='ew', pady=(0, 10))
+        self.number_mode_var = tk.StringVar(value=self.app_settings['contract_number_mode'])
+        ttk.Radiobutton(numbering, text='自动识别／手动填写', variable=self.number_mode_var, value='manual', command=self.update_number_example).grid(row=0, column=0, sticky='w')
+        ttk.Radiobutton(numbering, text='根据系统规则自动生成', variable=self.number_mode_var, value='system', command=self.update_number_example).grid(row=0, column=1, sticky='w', padx=(20, 0))
+        self.number_flags = {}
+        flag_defs = (
+            ('project', '项目编码'), ('period', '分期编码'), ('cost', '成本科目编码'),
+            ('custom1', '自定义编码段 1'), ('custom2', '自定义编码段 2'), ('sequence', '系统顺序号'),
+        )
+        for index, (key, label) in enumerate(flag_defs):
+            var = tk.BooleanVar(value=self.app_settings[f'contract_number_use_{key}'])
+            self.number_flags[key] = var
+            TickCheckbutton(numbering, text=label, variable=var).grid(row=1 + index // 3, column=index % 3, sticky='w', pady=3)
+            var.trace_add('write', lambda *_args: self.update_number_example())
+        self.custom_vars = {
+            'custom1': tk.StringVar(value=self.app_settings['contract_number_custom1']),
+            'custom2': tk.StringVar(value=self.app_settings['contract_number_custom2']),
+        }
+        ttk.Label(numbering, text='自定义段 1:').grid(row=3, column=0, sticky='e', pady=3)
+        ttk.Entry(numbering, textvariable=self.custom_vars['custom1'], width=10).grid(row=3, column=1, sticky='w')
+        ttk.Label(numbering, text='自定义段 2:').grid(row=4, column=0, sticky='e', pady=3)
+        ttk.Entry(numbering, textvariable=self.custom_vars['custom2'], width=10).grid(row=4, column=1, sticky='w')
+        for var in self.custom_vars.values():
+            var.trace_add('write', lambda *_args: self.update_number_example())
+        ttk.Label(numbering, text='成本科目编码（1～4位字母或数字）:').grid(row=5, column=0, sticky='ne', pady=(8, 3))
+        code_frame = ttk.Frame(numbering); code_frame.grid(row=5, column=1, columnspan=2, sticky='w')
+        self.cost_code_vars = {}
+        for index, name in enumerate(COST_CATEGORIES):
+            ttk.Label(code_frame, text=name).grid(row=index // 3 * 2, column=index % 3, padx=(0, 12), sticky='w')
+            var = tk.StringVar(value=self.app_settings['cost_category_codes'][name]); self.cost_code_vars[name] = var
+            ttk.Entry(code_frame, textvariable=var, width=8).grid(row=index // 3 * 2 + 1, column=index % 3, padx=(0, 12), sticky='w')
+            var.trace_add('write', lambda *_args: self.update_number_example())
+        self.preserve_deleted_var = tk.BooleanVar(value=self.app_settings['contract_number_preserve_deleted'])
+        TickCheckbutton(numbering, text='删除合同后保留原序号占位', variable=self.preserve_deleted_var).grid(row=6, column=0, columnspan=3, sticky='w', pady=(8, 2))
+        ttk.Label(numbering, text='关闭后仅在相同完整前缀内优先补最小空号；切换不会改动已有编号。', foreground='#6C6C70').grid(row=7, column=0, columnspan=3, sticky='w')
+        self.number_example_var = tk.StringVar()
+        ttk.Label(numbering, text='格式示例:').grid(row=8, column=0, sticky='e', pady=(8, 0))
+        ttk.Label(numbering, textvariable=self.number_example_var, font=('Microsoft YaHei', 11, 'bold'), foreground='#005FB8').grid(row=8, column=1, columnspan=2, sticky='w', pady=(8, 0))
+        self.update_number_example()
+
         ai = ttk.LabelFrame(main, text='AI 服务', padding=12)
         self.search_anchors.update({'ai': ai, 'ai.credentials': ai})
-        ai.grid(row=1, column=0, sticky='ew', pady=(0, 10))
+        ai.grid(row=2, column=0, sticky='ew', pady=(0, 10))
         ai.columnconfigure(1, weight=1)
         self.ai_enabled_var = tk.BooleanVar(value=self.ai_settings['enabled'])
         TickCheckbutton(ai, text='启用 AI 复核（仅在本地识别不充分时调用）', variable=self.ai_enabled_var).grid(row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 8))
@@ -110,7 +155,7 @@ class SettingsView:
 
         runtime = ttk.LabelFrame(main, text='数据与导出', padding=12)
         self.search_anchors.update({'data': runtime, 'data.backup': runtime})
-        runtime.grid(row=2, column=0, sticky='ew', pady=(0, 10))
+        runtime.grid(row=3, column=0, sticky='ew', pady=(0, 10))
         runtime.columnconfigure(1, weight=1)
         self.default_export_dir_var = tk.StringVar(value=self.app_settings['default_export_dir'])
         for row, (label, value) in enumerate((
@@ -128,7 +173,7 @@ class SettingsView:
 
         system = ttk.LabelFrame(main, text='系统信息', padding=12)
         self.search_anchors['system'] = system
-        system.grid(row=3, column=0, sticky='ew', pady=(0, 10)); system.columnconfigure(1, weight=1)
+        system.grid(row=4, column=0, sticky='ew', pady=(0, 10)); system.columnconfigure(1, weight=1)
         for row, (label, value) in enumerate((
             ('数据库:', DB_PATH), ('本机配置:', SETTINGS_PATH), ('运行环境:', f'Python {platform.python_version()} / {platform.system()} {platform.release()}'),
         )):
@@ -140,7 +185,7 @@ class SettingsView:
         ttk.Label(system, text='备份包含数据库和受管附件，不包含 AI 凭据；恢复不会覆盖 Windows 凭据库。', foreground='#6C6C70').grid(row=4, column=0, columnspan=2, sticky='w', pady=(8, 0))
 
         footer = ttk.Frame(main)
-        footer.grid(row=4, column=0, sticky='e')
+        footer.grid(row=5, column=0, sticky='e')
         ttk.Button(footer, text='恢复默认设置', command=self.on_reset, style='Secondary.TButton').pack(side=tk.RIGHT)
         ttk.Button(footer, text='保存设置', command=self.on_save, style='Primary.TButton').pack(side=tk.RIGHT, padx=(0, 8))
 
@@ -188,6 +233,32 @@ class SettingsView:
         if chosen:
             self.default_export_dir_var.set(chosen)
 
+    def build_number_settings(self):
+        settings = dict(self.app_settings)
+        settings['contract_number_mode'] = self.number_mode_var.get()
+        for key, var in self.number_flags.items():
+            settings[f'contract_number_use_{key}'] = var.get()
+        settings['contract_number_custom1'] = self.custom_vars['custom1'].get()
+        settings['contract_number_custom2'] = self.custom_vars['custom2'].get()
+        settings['contract_number_preserve_deleted'] = self.preserve_deleted_var.get()
+        settings['cost_category_codes'] = {name: var.get() for name, var in self.cost_code_vars.items()}
+        return validate_number_settings(settings)
+
+    def update_number_example(self):
+        if not hasattr(self, 'number_example_var'):
+            return
+        try:
+            settings = self.build_number_settings()
+            parts = []
+            if settings['contract_number_use_project']: parts.append('XM')
+            if settings['contract_number_use_period']: parts.append('FQ')
+            if settings['contract_number_use_cost']: parts.append(settings['cost_category_codes']['建安成本'])
+            if settings['contract_number_use_custom1']: parts.append(settings['contract_number_custom1'])
+            if settings['contract_number_use_custom2']: parts.append(settings['contract_number_custom2'])
+            self.number_example_var.set(compose_number('-'.join(parts), 1, settings['contract_number_use_sequence']))
+        except ValueError as exc:
+            self.number_example_var.set(str(exc))
+
     def build_ai_settings(self):
         provider = self.selected_provider()
         api_key = self.api_key_var.get().strip()
@@ -210,14 +281,45 @@ class SettingsView:
         if ai_settings['enabled'] and (not ai_settings['model'] or not ai_settings['base_url'].startswith(('http://', 'https://'))):
             messagebox.showwarning('提示', '请填写有效的模型名称和 API 地址', parent=self.parent)
             return
+        try:
+            number_settings = self.build_number_settings()
+        except ValueError as exc:
+            messagebox.showwarning('合同编码设置', str(exc), parent=self.parent)
+            return
+        rule_keys = (
+            'contract_number_use_project', 'contract_number_use_period', 'contract_number_use_cost',
+            'contract_number_use_custom1', 'contract_number_use_custom2', 'contract_number_use_sequence',
+            'contract_number_custom1', 'contract_number_custom2', 'cost_category_codes',
+        )
+        rule_changed = any(number_settings.get(key) != self.app_settings.get(key) for key in rule_keys)
+        affected = system_contract_count(db.connect()) if rule_changed else 0
+        if affected and not messagebox.askyesno(
+            '确认更新合同编号规则',
+            f'新规则将更新 {affected} 份系统生成合同及其相关补充合同编号。\n'
+            '手动或识别填写的合同编号不会变化。此操作会影响搜索、导出和外部引用，建议先备份。\n\n是否继续？',
+            parent=self.parent, icon='warning',
+        ):
+            return
+        if affected:
+            conn = db.connect()
+            try:
+                conn.execute('BEGIN')
+                renumber_system_contracts(conn, number_settings)
+                conn.commit()
+            except Exception as exc:
+                conn.rollback()
+                messagebox.showerror('规则更新失败', str(exc), parent=self.parent)
+                return
         save_app_settings({
             'contract_recognition_enabled': self.recognition_enabled_var.get(),
             'warn_low_confidence': self.warn_low_confidence_var.get(),
             'require_manual_ocr_review': self.manual_review_var.get(),
             'default_export_dir': self.default_export_dir_var.get(),
             'compact_display': False,
+            **number_settings,
         })
         save_ai_review_settings(ai_settings)
+        self.app_settings = load_app_settings()
         self.api_key_var.set('')
         self.api_key_hint.configure(text=f'Windows 凭据库：{masked_api_key(ai_settings["api_key"])}；留空不会覆盖')
         messagebox.showinfo('设置已保存', '设置已保存，将应用于后续识别和导出操作。', parent=self.parent)
@@ -230,6 +332,12 @@ class SettingsView:
         self.warn_low_confidence_var.set(defaults['warn_low_confidence'])
         self.manual_review_var.set(defaults['require_manual_ocr_review'])
         self.default_export_dir_var.set(defaults['default_export_dir'])
+        self.app_settings = defaults
+        self.number_mode_var.set(defaults['contract_number_mode'])
+        for key, var in self.number_flags.items(): var.set(defaults[f'contract_number_use_{key}'])
+        for key, var in self.custom_vars.items(): var.set(defaults[f'contract_number_{key}'])
+        for name, var in self.cost_code_vars.items(): var.set(defaults['cost_category_codes'][name])
+        self.preserve_deleted_var.set(defaults['contract_number_preserve_deleted'])
 
     def on_test_connection(self):
         settings = self.build_ai_settings()

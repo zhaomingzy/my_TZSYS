@@ -198,6 +198,25 @@ class DashboardBootstrapTest(unittest.TestCase):
         self.assertEqual(query.call_args.kwargs['period_name'], ['二期'])
         view._render.assert_called_once_with({'metrics': {}})
 
+    def test_cached_ledger_refreshes_only_after_database_change(self):
+        window = MainWindow.__new__(MainWindow)
+        view = Mock()
+        window._view_cache = {'settlement': (Mock(), view)}
+        window._dirty_cached_views = set()
+        window._database_change_count = 10
+        window._get_database_change_count = Mock(return_value=10)
+
+        window._mark_cached_views_dirty_if_database_changed()
+        window._refresh_cached_view_if_dirty('settlement')
+        view.refresh.assert_not_called()
+
+        window._get_database_change_count.return_value = 11
+        window._mark_cached_views_dirty_if_database_changed()
+        window._refresh_cached_view_if_dirty('settlement')
+
+        view.refresh.assert_called_once_with()
+        self.assertNotIn('settlement', window._dirty_cached_views)
+
     def test_multiselect_uses_primary_outline_entry_button(self):
         widget = MultiSelectDropdown(self.root, '全部项目名称')
         self.assertEqual(widget.button.cget('style'), 'primary.Outline.TButton')

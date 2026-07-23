@@ -50,11 +50,12 @@ class ProjectPeriodViewTest(unittest.TestCase):
         return self.db.get_project_period(period_id)
 
     def select_tree_row(self, period_id):
-        for item_id in self.view.tree.get_children():
-            if self.view.tree.item(item_id)['values'][0] == period_id:
-                self.view.tree.selection_set(item_id)
-                self.view.on_select()
-                return
+        for tree in (self.view.tree, self.view.virtual_tree):
+            for item_id in tree.get_children():
+                if tree.item(item_id)['values'][0] == period_id:
+                    tree.selection_set(item_id)
+                    self.view.on_select(tree=tree)
+                    return
         self.fail(f'Project period {period_id} was not found in the tree')
 
     def test_add_project_period_from_dialog(self):
@@ -128,6 +129,64 @@ class ProjectPeriodViewTest(unittest.TestCase):
         showerror.assert_called_once()
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute_write('DELETE FROM project_period WHERE project_period_id = ?', (period_id,))
+
+    def test_virtual_period_is_separated_and_shown_as_gray_type(self):
+        normal_id = self.db.execute_write(
+            'INSERT INTO project_period (project_name, period_name, project_period_code) VALUES (?, ?, ?)',
+            ('项目甲', '跨期', 'MANUAL-CROSS'),
+        )
+        virtual_id = self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, is_virtual_cross_period)
+               VALUES (?, ?, ?, ?)''',
+            ('项目乙', '任意名称', 'SYSTEM-CROSS', 1),
+        )
+        self.view.refresh()
+
+        normal_ids = [self.view.tree.item(item)['values'][0] for item in self.view.tree.get_children()]
+        virtual_items = self.view.virtual_tree.get_children()
+        self.assertIn(normal_id, normal_ids)
+        self.assertEqual(len(virtual_items), 1)
+        self.assertEqual(self.view.virtual_tree.item(virtual_items[0])['values'][0], virtual_id)
+        self.assertEqual(self.view.virtual_tree.item(virtual_items[0])['values'][-1], '虚拟分期')
+        self.assertIn('virtual_period', self.view.virtual_tree.item(virtual_items[0])['tags'])
+
+    def test_virtual_period_is_readonly_but_orphan_can_be_deleted(self):
+        virtual_id = self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, is_virtual_cross_period)
+               VALUES (?, ?, ?, ?)''',
+            ('跨期项目', '跨期', 'VIRTUAL-001', 1),
+        )
+        self.view.refresh()
+        self.select_tree_row(virtual_id)
+        self.assertEqual(self.view.detail_vars['分期类型'].get(), '虚拟分期')
+
+        with patch.object(project_period_view.messagebox, 'showinfo') as showinfo:
+            self.view.on_edit()
+        showinfo.assert_called_once()
+
+        with patch.object(project_period_view.messagebox, 'askyesno', return_value=True), patch.object(project_period_view.messagebox, 'showinfo'):
+            self.view.on_delete()
+        self.assertIsNone(self.get_period(virtual_id))
+
+    def test_referenced_virtual_period_cannot_be_deleted(self):
+        virtual_id = self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, is_virtual_cross_period)
+               VALUES (?, ?, ?, ?)''',
+            ('跨期项目', '跨期', 'VIRTUAL-REF', 1),
+        )
+        self.db.execute_write(
+            'INSERT INTO contract_master (contract_no, contract_name, project_period_id) VALUES (?, ?, ?)',
+            ('HT-VIRTUAL-REF', '虚拟分期引用合同', virtual_id),
+        )
+        self.view.refresh()
+        self.select_tree_row(virtual_id)
+        with patch.object(project_period_view.messagebox, 'askyesno', return_value=True), patch.object(project_period_view.messagebox, 'showerror') as showerror:
+            self.view.on_delete()
+        self.assertIsNotNone(self.get_period(virtual_id))
+        showerror.assert_called_once()
 
 
 if __name__ == '__main__':

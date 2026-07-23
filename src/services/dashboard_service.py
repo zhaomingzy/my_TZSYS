@@ -27,10 +27,17 @@ def get_dashboard_data(
     settlement_status=None,
     cost_category=None,
     statistics_scope='project_period',
+    refresh_rollups=True,
     database=default_db,
 ):
-    """Return dashboard metrics, distributions, progress and reusable contract rows."""
-    database.refresh_contract_rollups()
+    """Return dashboard metrics, distributions, progress and reusable contract rows.
+
+    Set ``refresh_rollups`` to false for an in-app navigation where downstream
+    save paths have already maintained the changed contract.  The default keeps
+    API callers and standalone reports conservative.
+    """
+    if refresh_rollups:
+        database.refresh_contract_rollups()
 
     rows = database.get_contract_statistics_rows(
         statistics_scope=statistics_scope,
@@ -40,6 +47,7 @@ def get_dashboard_data(
         performance_status=performance_status,
         settlement_status=settlement_status,
         cost_category=cost_category,
+        refresh_rollups=refresh_rollups,
     )
     keyword = str(project_period_keyword or '').strip().casefold()
     if keyword:

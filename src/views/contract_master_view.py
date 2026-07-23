@@ -28,6 +28,10 @@ from src.models.contract_recognizer import (
 )
 from src.models.db_manager import db
 from src.services.app_settings import load_app_settings
+from src.services.contract_numbering import (
+    allocate as allocate_number, bind as bind_number, build_prefix, compose_number,
+    preview_contract_number, registration as number_registration,
+)
 from src.services.credential_store import CredentialStoreError, read_api_key
 from src.services.contract_deletion_service import (
     cascade_delete_contracts,
@@ -38,6 +42,11 @@ from src.views.date_picker import DatePickerEntry
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.attachment_preview import (
     AttachmentClickPreviewController, AttachmentLinkPreviewController, AttachmentPreviewDialog,
+)
+from src.views.ledger_import import (
+    LedgerImportDialog, normalize_mapped_row, normalize_project_period_label, project_period_match_key,
+    project_names_in_source_label, source_project_names, source_project_period_count,
+    write_unimported_contract_report,
 )
 from src.views.ui_theme import (
     TickCheckbutton, add_horizontal_scrollbar, autofit_treeview_columns,
@@ -752,6 +761,8 @@ class ContractEntryDialog:
         self.save_attachment_choice = None
         self.review_status = None
         self.review_risks = []
+        self.number_settings = load_app_settings()
+        self.system_number_mode = self.number_settings.get('contract_number_mode') == 'system'
         configure_contract_field_styles()
 
         self.window = tk.Toplevel(parent)
@@ -826,6 +837,8 @@ class ContractEntryDialog:
         )
         self.cost_category_combo.grid(row=5, column=1, sticky=tk.EW, padx=4, pady=4)
         self.cost_category_combo.set('建安成本')
+        self.period_combo.bind('<<ComboboxSelected>>', self.update_contract_number_preview, add='+')
+        self.cost_category_combo.bind('<<ComboboxSelected>>', self.update_contract_number_preview, add='+')
 
         self.cross_var = tk.StringVar(value='否')
         cross_frame = ttk.Frame(form)
@@ -926,6 +939,35 @@ class ContractEntryDialog:
 
         if self.contract_id:
             self.load_existing_contract()
+        elif self.system_number_mode:
+            self.fields['合同编号'].configure(state='readonly')
+            self.update_contract_number_preview()
+
+    def update_contract_number_preview(self, _event=None):
+        if not self.system_number_mode:
+            return
+        period_id = parse_project_period_id(self.period_combo.get())
+        period = db.get_project_period(period_id) if period_id else None
+        value = ''
+        if period:
+            try:
+                registration = number_registration(db.connect(), 'contract', self.contract_id) if self.contract_id else None
+                prefix = build_prefix(
+                    self.number_settings, period.get('project_code'), period.get('period_code'),
+                    self.cost_category_combo.get() or '建安成本',
+                )
+                value = (
+                    compose_number(prefix, registration['sequence_no'], self.number_settings.get('contract_number_use_sequence', True))
+                    if registration else
+                    preview_contract_number(
+                        db.connect(), period, self.cost_category_combo.get() or '建安成本', self.number_settings,
+                    )
+                )
+            except ValueError:
+                value = ''
+        self.fields['合同编号'].configure(state='normal')
+        self.set_field_value('合同编号', value)
+        self.fields['合同编号'].configure(state='readonly')
 
     def on_settlement_required_changed(self, _event=None):
         if self.settlement_required_combo.get() == '否':
@@ -973,6 +1015,7 @@ class ContractEntryDialog:
             self.window.destroy()
             return
         row = rows[0]
+        self.original_contract_no = row['contract_no']
         field_values = {
             '合同编号': row['contract_no'],
             '合同名称': row['contract_name'],
@@ -1009,6 +1052,9 @@ class ContractEntryDialog:
         if self.review_status == 0:
             self.show_review_save_actions()
             self.apply_review_risk_highlights()
+        if self.system_number_mode:
+            self.fields['合同编号'].configure(state='readonly')
+            self.update_contract_number_preview()
 
     def show_review_save_actions(self):
         self.save_button.pack_forget()
@@ -1091,6 +1137,8 @@ class ContractEntryDialog:
     def apply_recognized_fields(self, recognized):
         applied_labels = []
         for field, label in RECOGNIZED_FIELD_TO_LABEL.items():
+            if label == '合同编号' and self.system_number_mode:
+                continue
             value = recognized.get(field)
             widget = self.fields.get(label)
             if value is None or widget is None:
@@ -1159,6 +1207,7 @@ class ContractEntryDialog:
                     self.file_path,
                     progress_callback=report_status,
                     include_source_text=True,
+                    recognize_contract_number=not self.system_number_mode,
                 )
                 result_queue.put(('success', recognized))
             except Exception as exc:
@@ -1191,15 +1240,19 @@ class ContractEntryDialog:
         self.apply_recognized_fields(recognized)
         self.review_risks = list(recognized.get('_recognition_risks') or [])
         self.apply_review_risk_highlights()
-        TextReportDialog(self.window, '识别结果', recognized)
+        field_mapping = RECOGNIZED_FIELD_TO_LABEL
+        if self.system_number_mode:
+            field_mapping = {key: value for key, value in field_mapping.items() if key != 'contract_no'}
+        TextReportDialog(self.window, '识别结果', recognized, field_to_label=field_mapping)
 
     def on_save(self, review_status=None):
         contract_no = self.fields['合同编号'].get().strip()
+        original_contract_no = getattr(self, 'original_contract_no', contract_no)
         contract_name = self.fields['合同名称'].get().strip()
         sign_date = self.get_field_value('签约日期')
         period_id = parse_project_period_id(self.period_combo.get())
         missing_widgets = []
-        if not contract_no:
+        if not contract_no and not self.system_number_mode:
             missing_widgets.append(self.fields['合同编号'])
         if not contract_name:
             missing_widgets.append(self.fields['合同名称'])
@@ -1265,6 +1318,100 @@ class ContractEntryDialog:
             )
             params = params[:8] + (self.cost_category_combo.get() or '建安成本',) + params[8:]
             if self.contract_id:
+                registration = number_registration(db.connect(), 'contract', self.contract_id)
+                if self.system_number_mode and not registration:
+                    period = db.get_project_period(period_id)
+                    prefix = build_prefix(
+                        self.number_settings, period.get('project_code'), period.get('period_code'),
+                        self.cost_category_combo.get() or '建安成本',
+                    )
+                    preview_number = preview_contract_number(
+                        db.connect(), period, self.cost_category_combo.get() or '建安成本', self.number_settings,
+                    )
+                    if not messagebox.askyesno(
+                        '确认调整合同编号',
+                        f'当前设置为系统规则自动生成，保存后合同编号将调整：\n{original_contract_no}\n→ {preview_number}\n\n相关补充合同编号会同步更新。是否继续？',
+                        parent=self.window,
+                    ):
+                        return
+                    conn = db.connect()
+                    try:
+                        conn.execute('BEGIN')
+                        if not self.number_settings.get('contract_number_use_sequence', True):
+                            conflict = conn.execute(
+                                'SELECT 1 FROM contract_master WHERE contract_no=? AND contract_id!=?',
+                                (prefix, self.contract_id),
+                            ).fetchone()
+                            if conflict:
+                                raise ValueError(f'系统规则编号与现有合同冲突：{prefix}')
+                        for _attempt in range(1000):
+                            registry_id, sequence_no = allocate_number(
+                                conn, 'contract', prefix,
+                                self.number_settings.get('contract_number_preserve_deleted', True),
+                            )
+                            generated_number = compose_number(
+                                prefix, sequence_no, self.number_settings.get('contract_number_use_sequence', True),
+                            )
+                            conflict = conn.execute(
+                                'SELECT 1 FROM contract_master WHERE contract_no=? AND contract_id!=?',
+                                (generated_number, self.contract_id),
+                            ).fetchone()
+                            if not conflict:
+                                break
+                            # Reserve a legacy/manual collision so the next generated number can continue safely.
+                            conn.execute(
+                                "UPDATE number_registry SET status='active', record_id=NULL, updated_at=CURRENT_TIMESTAMP WHERE registry_id=?",
+                                (registry_id,),
+                            )
+                        else:
+                            raise ValueError('无法为当前合同分配不冲突的系统编号')
+                        conn.execute(
+                            "UPDATE contract_supplement SET supplement_no=? || SUBSTR(supplement_no, LENGTH(?) + 1), updated_at=CURRENT_TIMESTAMP WHERE contract_id=? AND supplement_no LIKE ?",
+                            (generated_number, original_contract_no, self.contract_id, original_contract_no + '-B%'),
+                        )
+                        conn.execute('UPDATE contract_master SET contract_no=? WHERE contract_id=?', (generated_number, self.contract_id))
+                        bind_number(conn, registry_id, self.contract_id)
+                        conn.commit()
+                        contract_no = generated_number
+                        original_contract_no = generated_number
+                        self.original_contract_no = generated_number
+                        params = (contract_no,) + params[1:]
+                    except Exception:
+                        conn.rollback()
+                        raise
+                    registration = number_registration(db.connect(), 'contract', self.contract_id)
+                if registration:
+                    period = db.get_project_period(period_id)
+                    new_prefix = build_prefix(
+                        self.number_settings, period.get('project_code'), period.get('period_code'),
+                        self.cost_category_combo.get() or '建安成本',
+                    )
+                    new_number = compose_number(
+                        new_prefix, registration['sequence_no'],
+                        self.number_settings.get('contract_number_use_sequence', True),
+                    )
+                    if new_number != original_contract_no:
+                        if not messagebox.askyesno(
+                            '确认重编合同编号', f'项目分期或成本科目变化将更新合同编号：\n{original_contract_no}\n→ {new_number}\n\n相关补充合同编号也会同步更新。是否继续？',
+                            parent=self.window,
+                        ):
+                            return
+                        conn = db.connect()
+                        try:
+                            conn.execute('BEGIN')
+                            conflict = conn.execute('SELECT 1 FROM contract_master WHERE contract_no=? AND contract_id!=?', (new_number, self.contract_id)).fetchone()
+                            if conflict:
+                                raise ValueError(f'目标合同编号已存在：{new_number}')
+                            conn.execute("UPDATE number_registry SET prefix=?, updated_at=CURRENT_TIMESTAMP WHERE registry_id=?", (new_prefix, registration['registry_id']))
+                            conn.execute("UPDATE contract_supplement SET supplement_no=? || SUBSTR(supplement_no, LENGTH(?) + 1), updated_at=CURRENT_TIMESTAMP WHERE contract_id=? AND supplement_no LIKE ?", (new_number, original_contract_no, self.contract_id, original_contract_no + '-B%'))
+                            conn.execute('UPDATE contract_master SET contract_no=? WHERE contract_id=?', (new_number, self.contract_id))
+                            conn.commit()
+                            contract_no = new_number
+                            self.original_contract_no = new_number
+                            params = (contract_no,) + params[1:]
+                        except Exception:
+                            conn.rollback()
+                            raise
                 db.execute_write(
                     '''UPDATE contract_master
                        SET contract_no=?, contract_name=?, contract_party_a=?, contract_party_b=?,
@@ -1277,14 +1424,43 @@ class ContractEntryDialog:
                 )
                 contract_id = self.contract_id
             else:
-                contract_id = db.execute_write(
-                    '''INSERT INTO contract_master
+                if self.system_number_mode:
+                    period = db.get_project_period(period_id)
+                    prefix = build_prefix(
+                        self.number_settings, period.get('project_code'), period.get('period_code'),
+                        self.cost_category_combo.get() or '建安成本',
+                    )
+                    conn = db.connect()
+                    try:
+                        conn.execute('BEGIN')
+                        registry_id, sequence_no = allocate_number(
+                            conn, 'contract', prefix,
+                            self.number_settings.get('contract_number_preserve_deleted', True),
+                        )
+                        contract_no = compose_number(prefix, sequence_no, self.number_settings.get('contract_number_use_sequence', True))
+                        params = (contract_no,) + params[1:]
+                        cursor = conn.execute(
+                            '''INSERT INTO contract_master
+                               (contract_no, contract_name, contract_party_a, contract_party_b, sign_date,
+                                start_date, end_date, contract_amount_origin, cost_category, is_cross_period,
+                                performance_status, settlement_required, settlement_status, payment_method_desc, project_period_id)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', params,
+                        )
+                        contract_id = cursor.lastrowid
+                        bind_number(conn, registry_id, contract_id)
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
+                else:
+                    contract_id = db.execute_write(
+                        '''INSERT INTO contract_master
                        (contract_no, contract_name, contract_party_a, contract_party_b, sign_date,
                         start_date, end_date, contract_amount_origin, cost_category, is_cross_period,
                         performance_status, settlement_required, settlement_status, payment_method_desc, project_period_id)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                    params,
-                )
+                        params,
+                    )
 
             if self.file_path and self.ensure_attachment_choice():
                 attachment = create_attachment_record(
@@ -1360,6 +1536,7 @@ class BatchContractImportDialog:
                     progress_callback=lambda index, total, path, stage: result_queue.put(
                         ('status', (index, total, path, stage))
                     ),
+                    recognize_contract_number=load_app_settings().get('contract_number_mode') != 'system',
                 )
                 result_queue.put(('success', results))
             except Exception as exc:
@@ -1405,6 +1582,7 @@ class ContractMasterView:
         self.parent = parent
         self.current_id = None
         self.current_attachments = []
+        self.recognition_risks_by_contract_id = {}
         self.checked_contract_ids = set()
         self.checked_attachment_ids = set()
         self.detail_vars = {}
@@ -1426,6 +1604,7 @@ class ContractMasterView:
         ttk.Button(actions, text='删除', command=self.on_delete).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='刷新', command=self.refresh).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text='批量识别导入', command=self.open_batch_import).pack(side=tk.LEFT, padx=4)
+        ttk.Button(actions, text='台账导入', command=self.open_ledger_import).pack(side=tk.LEFT, padx=4)
         self.ledger_tools = LedgerToolController(
             self, actions, '合同台账', 'contract_id', self.checked_contract_ids, '签约日期', 'sign_date',
             (
@@ -1631,25 +1810,16 @@ class ContractMasterView:
         self.amount_keys = amount_keys
 
     def refresh(self, selected_id=None):
-        db.refresh_contract_rollups()
         for item in self.tree.get_children():
             self.tree.delete(item)
-        rows = db.execute_query(
-            '''SELECT c.contract_id, c.contract_no, c.contract_name, c.contract_party_b,
-                      COALESCE(p.project_name, '') AS project_name,
-                      COALESCE(p.period_name, '') AS period_name,
-                      COALESCE(p.project_name, '') || CASE WHEN COALESCE(p.period_name, '') = '' THEN '' ELSE ' / ' || p.period_name END AS project_period,
-                      COALESCE(c.cost_category, '建安成本') AS cost_category,
-                      c.sign_date, c.contract_amount_origin, c.contract_amount_dynamic,
-                      CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束'
-                        WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END AS performance_status,
-                      c.created_at, c.updated_at, c.ocr_review_status, c.recognition_risk_summary
-               FROM contract_master c
-               LEFT JOIN project_period p ON p.project_period_id = c.project_period_id
-               ORDER BY c.contract_id DESC'''
-        )
+        # Rollups are maintained when downstream data changes.  A list refresh must
+        # remain read-only so switching here from another module is immediate.
+        rows = db.get_contract_master_list_rows()
         rows = self.ledger_tools.prepare_rows(rows)
         rows = sort_contract_rows(rows, self.sort_column, self.sort_descending)
+        self.recognition_risks_by_contract_id = {
+            row['contract_id']: row.get('recognition_risk_summary') or '' for row in rows
+        }
         for column, header in zip(self.columns, self.headers):
             suffix = ''
             if column == self.sort_column:
@@ -1673,7 +1843,6 @@ class ContractMasterView:
             )
             if row['contract_id'] == selected_id:
                 selected_item = item_id
-        autofit_treeview_columns(self.tree)
         if selected_item:
             self.tree.selection_set(selected_item)
             self.tree.focus(selected_item)
@@ -1685,10 +1854,7 @@ class ContractMasterView:
         values = self.tree.item(item_id).get('values') or ()
         if len(values) < 2:
             return ''
-        rows = db.execute_query(
-            'SELECT recognition_risk_summary FROM contract_master WHERE contract_id = ?', (values[1],)
-        )
-        return rows[0]['recognition_risk_summary'] if rows else ''
+        return self.recognition_risks_by_contract_id.get(int(values[1]), '')
 
     def on_sort(self, column):
         if column == 'selected':
@@ -1705,7 +1871,6 @@ class ContractMasterView:
         if not selected:
             return
         self.current_id = self.tree.item(selected[0])['values'][1]
-        db.refresh_contract_rollups(self.current_id)
         row = db.get_contract_detail(self.current_id)
         if not row:
             self.clear_detail()
@@ -1935,8 +2100,122 @@ class ContractMasterView:
     def open_batch_import(self):
         BatchContractImportDialog(self.parent, self.import_recognized_results)
 
+    def open_ledger_import(self):
+        system_number_mode = load_app_settings().get('contract_number_mode') == 'system'
+        fields = [
+            {'key': 'project_period', 'label': '项目分期', 'required': True, 'aliases': ('项目名称/分期', '所属项目')},
+            {'key': 'contract_no', 'label': '合同编号', 'required': not system_number_mode, 'disabled': system_number_mode},
+            {'key': 'contract_name', 'label': '合同名称', 'required': True},
+            {'key': 'contract_party_a', 'label': '甲方单位'}, {'key': 'contract_party_b', 'label': '乙方单位'},
+            {'key': 'sign_date', 'label': '签约日期', 'kind': 'date'},
+            {'key': 'contract_amount_origin', 'label': '原始金额', 'kind': 'amount', 'aliases': ('有效签约金额', '合同金额')},
+            {'key': 'cost_category', 'label': '成本科目归属'}, {'key': 'payment_method_desc', 'label': '付款方式'},
+        ]
+        LedgerImportDialog(self.parent, '合同台账', fields, lambda h, r, m: self.import_ledger_rows(h, r, m, fields))
+
+    def import_ledger_rows(self, headers, rows, mapping, fields):
+        created = updated = duplicate_skipped = supplement_skipped = 0
+        unimported = []
+        cross_project_contracts = []
+        period_rows = db.execute_query(
+            '''SELECT project_period_id, project_name, COALESCE(period_name, '') AS period_name, project_code, period_code
+               FROM project_period WHERE COALESCE(is_virtual_cross_period, 0) = 0'''
+        )
+        project_names = list(dict.fromkeys(item['project_name'] for item in period_rows))
+        for row_number, row in enumerate(rows, start=2):
+            values, errors = normalize_mapped_row(headers, row, mapping, fields)
+            if errors:
+                unimported.append((row_number, row, '；'.join(errors)))
+                continue
+            contract_name = values['contract_name'].strip()
+            if '补充合同' in contract_name or '补充协议' in contract_name:
+                supplement_skipped += 1
+                unimported.append((row_number, row, '合同名称包含“补充合同”或“补充协议”，按主合同导入规则跳过'))
+                continue
+            project_period = normalize_project_period_label(values['project_period'])
+            source_key = project_period_match_key(project_period)
+            source_projects = source_project_names(project_period)
+            if len(source_projects) < 2:
+                source_projects = project_names_in_source_label(project_period, project_names)
+            is_cross_project = (
+                len(source_projects) >= 2
+                or source_project_period_count(project_period) >= 2
+            )
+            periods = [
+                item for item in period_rows
+                if project_period_match_key(
+                    item['project_name'] + (f" / {item['period_name']}" if item['period_name'] else '')
+                ) == source_key
+                or project_period_match_key(item['project_name']) == source_key
+            ]
+            if is_cross_project:
+                primary_project = source_projects[0]
+                project_period_id = db.ensure_virtual_cross_period(primary_project)
+                is_cross_period = 1
+            elif len(periods) == 1:
+                primary_project = periods[0]['project_name']
+                project_period_id = periods[0]['project_period_id']
+                is_cross_period = 0
+            else:
+                unimported.append((row_number, row, f'项目分期未唯一匹配：{values["project_period"]}'))
+                continue
+            number_settings = load_app_settings()
+            system_number_mode = number_settings.get('contract_number_mode') == 'system'
+            duplicate = [] if system_number_mode else db.execute_query('SELECT contract_id FROM contract_master WHERE contract_no = ? AND project_period_id = ?', (values['contract_no'], project_period_id))
+            if duplicate:
+                if not messagebox.askyesno('发现重复合同', f'第 {row_number} 行合同已存在，是否覆盖更新？', parent=self.parent):
+                    duplicate_skipped += 1
+                    unimported.append((row_number, row, '与现有合同重复，用户选择跳过'))
+                    continue
+                contract_id = duplicate[0]['contract_id']
+                db.execute_write('''UPDATE contract_master SET contract_name=?, contract_party_a=?, contract_party_b=?, sign_date=?, contract_amount_origin=?, cost_category=?, payment_method_desc=?, project_period_id=?, is_cross_period=?, updated_at=CURRENT_TIMESTAMP WHERE contract_id=?''',
+                    (values['contract_name'], values['contract_party_a'], values['contract_party_b'], values['sign_date'], float(values['contract_amount_origin'] or 0), values['cost_category'] or '建安成本', values['payment_method_desc'], project_period_id, is_cross_period, contract_id))
+                db.refresh_contract_rollups(contract_id)
+                updated += 1
+            else:
+                cost_category = values['cost_category'] or '建安成本'
+                if system_number_mode:
+                    period = db.get_project_period(project_period_id)
+                    prefix = build_prefix(number_settings, period.get('project_code'), period.get('period_code'), cost_category)
+                    conn = db.connect()
+                    try:
+                        conn.execute('BEGIN')
+                        registry_id, sequence_no = allocate_number(conn, 'contract', prefix, number_settings.get('contract_number_preserve_deleted', True))
+                        values['contract_no'] = compose_number(prefix, sequence_no, number_settings.get('contract_number_use_sequence', True))
+                        cursor = conn.execute('''INSERT INTO contract_master (project_period_id, contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date, contract_amount_origin, is_cross_period, data_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)''',
+                            (project_period_id, values['contract_no'], values['contract_name'], cost_category, values['contract_party_a'], values['contract_party_b'], values['sign_date'], float(values['contract_amount_origin'] or 0), is_cross_period))
+                        contract_id = cursor.lastrowid; bind_number(conn, registry_id, contract_id); conn.commit()
+                    except Exception:
+                        conn.rollback(); raise
+                else:
+                    contract_id = db.execute_write('''INSERT INTO contract_master (project_period_id, contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date, contract_amount_origin, is_cross_period, data_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)''',
+                        (project_period_id, values['contract_no'], values['contract_name'], cost_category, values['contract_party_a'], values['contract_party_b'], values['sign_date'], float(values['contract_amount_origin'] or 0), is_cross_period))
+                db.refresh_contract_rollups(contract_id)
+                created += 1
+            if is_cross_period:
+                from src.views.contract_cross_view import ensure_cross_master_record
+                ensure_cross_master_record(db, contract_id)
+                cross_project_contracts.append((row_number, values['contract_no'], values['contract_name'], primary_project))
+        self.refresh()
+        report_path = write_unimported_contract_report(mapping.get('_source_path', ''), headers, unimported)
+        result = f'新增 {created} 条，更新 {updated} 条，重复跳过 {duplicate_skipped} 条，补充合同规则跳过 {supplement_skipped} 条，其他未导入 {len(unimported) - duplicate_skipped - supplement_skipped} 条。'
+        if report_path:
+            result += f'\n\n未导入合同核对文件：\n{report_path}'
+        else:
+            result += '\n\n全部记录均已导入或更新，未生成未导入合同核对文件。'
+        if cross_project_contracts:
+            lines = [
+                f'第{row_number}行 {contract_no or contract_name}：以“{project_name}”为主属项目录入'
+                for row_number, contract_no, contract_name, project_name in cross_project_contracts
+            ]
+            result += '\n\n检测到跨项目合同，已按跨期类型录入，请确认复核：\n' + '\n'.join(lines)
+        return result
+
     def import_recognized_contracts(self, file_paths, period_id):
-        return self.import_recognized_results(batch_recognize_contract_files(file_paths), period_id)
+        return self.import_recognized_results(batch_recognize_contract_files(
+            file_paths,
+            recognize_contract_number=load_app_settings().get('contract_number_mode') != 'system',
+        ), period_id)
 
     def import_recognized_results(self, recognition_results, period_id):
         imported = 0
@@ -1966,7 +2245,28 @@ class ContractMasterView:
         duplicates = db.find_contracts_by_name(row['contract_name'])
         if duplicates:
             raise ValueError(f"合同名称已存在，未重复导入：{row['contract_name']}")
-        contract_id = db.execute_write(
+        if app_settings.get('contract_number_mode') == 'system':
+            period = db.get_project_period(period_id)
+            prefix = build_prefix(app_settings, period.get('project_code'), period.get('period_code'), '建安成本')
+            conn = db.connect()
+            try:
+                conn.execute('BEGIN')
+                registry_id, sequence_no = allocate_number(conn, 'contract', prefix, app_settings.get('contract_number_preserve_deleted', True))
+                row['contract_no'] = compose_number(prefix, sequence_no, app_settings.get('contract_number_use_sequence', True))
+                cursor = conn.execute(
+                    '''INSERT INTO contract_master
+                       (contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date,
+                        start_date, end_date, contract_amount_origin, is_cross_period, performance_status,
+                        settlement_required, settlement_status, payment_method_desc, recognition_status, recognition_confidence,
+                        ocr_review_status, recognition_risk_summary, data_source, project_period_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (row['contract_no'], row['contract_name'], '建安成本', row['contract_party_a'], row['contract_party_b'], row['sign_date'], row['start_date'], row['end_date'], parse_contract_amount_origin(row['contract_amount_origin']), 0 if pending_review else 1, 0, None, 0, row['payment_method_desc'], 2, row.get('recognition_confidence'), 0, '；'.join(recognized.get('_recognition_risks') or []), 2, period_id),
+                )
+                contract_id = cursor.lastrowid; bind_number(conn, registry_id, contract_id); conn.commit()
+            except Exception:
+                conn.rollback(); raise
+        else:
+            contract_id = db.execute_write(
             '''INSERT INTO contract_master
                (contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date,
                 start_date, end_date, contract_amount_origin, is_cross_period, performance_status,
@@ -1995,7 +2295,7 @@ class ContractMasterView:
                 2,
                 period_id,
             ),
-        )
+            )
         attachment = create_attachment_record(
             file_path,
             related_table='contract_master',

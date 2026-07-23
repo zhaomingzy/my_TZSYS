@@ -68,7 +68,6 @@ class SearchResultWindow:
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        db.refresh_contract_rollups()
         rows = db.search_contracts(self.keyword)
         for row in rows:
             project_period = row['project_name']

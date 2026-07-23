@@ -434,6 +434,7 @@ class DashboardView:
             'cost_category': self.cost_category_filter.get_selected() or None,
             'statistics_scope': 'contract' if self.statistics_scope_var.get() == '合同口径' else 'project_period',
             'project_period_keyword': self.global_project_period_keyword,
+            'refresh_rollups': False,
         }
         params.update(overrides)
         return get_dashboard_data(**params)

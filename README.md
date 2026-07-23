@@ -2,6 +2,10 @@
 
 这是一个基于 Python、Tkinter、SQLite 的 Windows 桌面应用，用于管理地产项目地产成本台账数据。当前版本围绕合同主档、项目分期、附件、跨期分摊、补充合同、变更签证、结算、产值付款、搜索和导出建立了本地数据结构和桌面操作界面。
 
+## 项目文档
+
+产品、架构、数据库、模块、接口、代码索引、部署、开发规范、待办、项目上下文和安装包设计统一维护在 [docs/README.md](docs/README.md)。根目录中的早期设计资料继续保留，但如与当前实现冲突，以文档中心标注的源码与测试基线为准。
+
 ## 运行方式
 
 推荐在 Windows 环境双击项目根目录中的快捷方式：
@@ -72,10 +76,10 @@ python -m unittest discover -s tests -v
 python -m compileall -q main.py src scripts tests
 ```
 
-最近一次本地验证结果，执行日期：2026-07-09。
+最近一次本地验证结果，执行日期：2026-07-22。
 
-- `python scripts\validate_database.py`：通过，11 张预期表与 24 条字典数据校验正常。
-- `python -m unittest discover -s tests -v`：通过，52 个测试全部成功。
+- `python scripts\validate_database.py`：通过，校验器当前覆盖 11 张核心表与 25 条字典数据；Schema 另含 2 张未纳入校验的表，已列入项目待办。
+- `python -m unittest discover -s tests -v`：通过，269 个测试全部成功。
 - `python -m compileall -q main.py src scripts tests`：通过，Python 源文件可编译。
 
 ## 已接入模块
@@ -96,7 +100,7 @@ python -m compileall -q main.py src scripts tests
 
 ## 待确认事项
 
-- OCR 识别当前为上传后的提示占位，尚未执行真实识别。
+- DOCX、文本 PDF、扫描 PDF OCR 和可选 AI 复核已有实现，仍需用真实脱敏样本建立准确率基线。
 - 业务状态、金额口径、跨期分摊规则、结算/付款联动规则和汇总口径仍需按最终业务确认继续固化。
 - CSV 导出已实现基础能力，正式交付前建议用用户实际 Excel 环境复核中文编码、金额格式和字段顺序。
 

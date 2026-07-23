@@ -10,12 +10,26 @@ from src.runtime_paths import data_path
 DATA_DIR = data_path()
 SETTINGS_PATH = data_path('app_settings.json')
 DEFAULT_SETTINGS = {
-    'config_version': 1,
+    'config_version': 2,
     'contract_recognition_enabled': True,
     'warn_low_confidence': True,
     'require_manual_ocr_review': True,
     'default_export_dir': '',
     'compact_display': False,
+    'contract_number_mode': 'manual',
+    'contract_number_use_project': True,
+    'contract_number_use_period': True,
+    'contract_number_use_cost': True,
+    'contract_number_use_custom1': False,
+    'contract_number_use_custom2': False,
+    'contract_number_use_sequence': True,
+    'contract_number_custom1': '',
+    'contract_number_custom2': '',
+    'contract_number_preserve_deleted': True,
+    'cost_category_codes': {
+        '土地成本': 'TD', '建安成本': 'JA', '管理费用': 'GL',
+        '营销费用': 'YX', '财务费用': 'CW',
+    },
 }
 
 
@@ -28,10 +42,23 @@ def load_app_settings(settings_path=SETTINGS_PATH):
         saved = {}
     if isinstance(saved, dict):
         settings.update({key: saved[key] for key in DEFAULT_SETTINGS if key in saved})
-    settings['config_version'] = 1
-    for key in ('contract_recognition_enabled', 'warn_low_confidence', 'require_manual_ocr_review', 'compact_display'):
+    settings['config_version'] = 2
+    for key in ('contract_recognition_enabled', 'warn_low_confidence', 'require_manual_ocr_review', 'compact_display',
+                'contract_number_use_project', 'contract_number_use_period', 'contract_number_use_cost',
+                'contract_number_use_custom1', 'contract_number_use_custom2', 'contract_number_use_sequence',
+                'contract_number_preserve_deleted'):
         settings[key] = bool(settings[key])
     settings['default_export_dir'] = str(settings['default_export_dir'] or '').strip()
+    if settings['contract_number_mode'] not in ('manual', 'system'):
+        settings['contract_number_mode'] = 'manual'
+    for key in ('contract_number_custom1', 'contract_number_custom2'):
+        settings[key] = str(settings[key] or '').strip().upper()
+    defaults = DEFAULT_SETTINGS['cost_category_codes']
+    saved_codes = settings.get('cost_category_codes')
+    settings['cost_category_codes'] = {
+        name: str((saved_codes or {}).get(name, code) or code).strip().upper()
+        for name, code in defaults.items()
+    }
     return settings
 
 

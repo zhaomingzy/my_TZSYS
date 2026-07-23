@@ -269,10 +269,12 @@ def _field_candidate_values(text, field, patterns):
     return list(dict.fromkeys(values))
 
 
-def build_recognition_risks(text, recognized, document):
+def build_recognition_risks(text, recognized, document, ignored_fields=()):
     """Return human-readable reasons that warrant AI review or manual checking."""
     risks = []
     for field, label in RISK_FIELD_LABELS.items():
+        if field in ignored_fields:
+            continue
         if not recognized.get(field):
             risks.append(f'{label}未识别')
     if document.get('pdf_type') in ('扫描合同', '混合/低质量 PDF'):
@@ -928,6 +930,7 @@ def has_required_recognition_fields(text, required_fields):
 
 def recognize_contract_file(
     file_path, progress_callback=None, include_source_text=False, review_fields=None, required_fields=None,
+    recognize_contract_number=True,
 ):
     if not load_app_settings()['contract_recognition_enabled']:
         raise ValueError('合同自动识别已在系统设置中关闭')
@@ -937,6 +940,12 @@ def recognize_contract_file(
         'contract_no', 'contract_name', 'contract_party_a', 'contract_party_b',
         'sign_date', 'contract_amount_origin',
     ))
+    if not recognize_contract_number:
+        required_fields = tuple(field for field in required_fields if field != 'contract_no')
+        if review_fields is None:
+            review_fields = tuple(field for field in RISK_FIELD_LABELS if field != 'contract_no')
+        else:
+            review_fields = tuple(field for field in review_fields if field != 'contract_no')
     document = extract_document_content(
         file_path,
         progress_callback=progress_callback,
@@ -949,6 +958,8 @@ def recognize_contract_file(
     if progress_callback:
         progress_callback('正在解析识别字段')
     recognized = recognize_contract_text(text)
+    if not recognize_contract_number:
+        recognized.pop('contract_no', None)
     filename_contract_name = infer_contract_name_from_filename(file_path)
     if should_prefer_filename_contract_name(
         recognized.get('contract_name', ''), filename_contract_name
@@ -960,16 +971,23 @@ def recognize_contract_file(
         )
         if refined_title:
             recognized['contract_name'] = refined_title
-    handwritten_number = inspect_handwritten_contract_number(
-        file_path, recognized.get('contract_no', ''), progress_callback=progress_callback,
+    handwritten_number = (
+        inspect_handwritten_contract_number(
+            file_path, recognized.get('contract_no', ''), progress_callback=progress_callback,
+        ) if recognize_contract_number else {'value': '', 'risk': ''}
     )
     recognized['_confidence'] = estimate_confidence(recognized)
-    risks = build_recognition_risks(text, recognized, document)
+    risks = build_recognition_risks(
+        text, recognized, document,
+        ignored_fields=() if recognize_contract_number else ('contract_no',),
+    )
     recognized = review_contract_recognition(
         text, recognized, file_path, progress_callback=progress_callback,
         review_fields=review_fields, required_fields=required_fields,
         force_review=bool(risks), layout_context=layout_context,
     )
+    if not recognize_contract_number:
+        recognized.pop('contract_no', None)
     if handwritten_number['value']:
         recognized['contract_no'] = handwritten_number['value']
         risks = [risk for risk in risks if risk != '合同编号未识别']
@@ -991,7 +1009,7 @@ def recognize_contract_file(
     return recognized
 
 
-def batch_recognize_contract_files(file_paths, progress_callback=None):
+def batch_recognize_contract_files(file_paths, progress_callback=None, recognize_contract_number=True):
     results = []
     total = len(file_paths)
     for index, file_path in enumerate(file_paths, start=1):
@@ -1004,6 +1022,7 @@ def batch_recognize_contract_files(file_paths, progress_callback=None):
                     lambda stage, current=index, path=file_path:
                     progress_callback(current, total, path, stage)
                 ) if progress_callback else None,
+                recognize_contract_number=recognize_contract_number,
             )
             results.append({
                 'file_path': file_path,

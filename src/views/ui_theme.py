@@ -311,7 +311,7 @@ def select_all_on_focus(widgets):
         target._review_select_all_bound = True
 
 
-def autofit_treeview_columns(tree, min_width=72, max_width=280):
+def autofit_treeview_columns(tree, min_width=72, max_width=280, sample_size=40):
     """Fit a ledger's columns to visible headers and rows within readable limits.
 
     ttk.Treeview cells are single-line widgets and cannot wrap text natively.
@@ -322,10 +322,14 @@ def autofit_treeview_columns(tree, min_width=72, max_width=280):
     body_font = tkfont.Font(font=style.lookup('Treeview', 'font') or 'TkDefaultFont')
     heading_font = tkfont.Font(font=style.lookup('Treeview.Heading', 'font') or 'TkDefaultFont')
 
+    # Measuring every cell makes opening a ledger grow with every historical
+    # row.  A bounded sample preserves sensible widths while keeping navigation
+    # work predictable for large datasets.
+    items = tree.get_children('')[:max(0, int(sample_size))]
     for column in tree['columns']:
         heading = tree.heading(column, 'text') or ''
         width = heading_font.measure(str(heading)) + 26
-        for item in tree.get_children(''):
+        for item in items:
             value = tree.set(item, column)
             width = max(width, body_font.measure(str(value)) + 24)
         tree.column(column, width=max(min_width, min(width, max_width)), stretch=False)

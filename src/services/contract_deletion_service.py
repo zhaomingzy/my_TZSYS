@@ -133,6 +133,16 @@ def cascade_delete_contracts(database, contract_ids):
 
     try:
         conn.execute('BEGIN')
+        supplement_ids = related_ids.get('contract_supplement', [])
+        if supplement_ids:
+            conn.execute(
+                f"UPDATE number_registry SET record_id=NULL, status='deleted', updated_at=CURRENT_TIMESTAMP WHERE number_type='supplement' AND record_id IN ({_placeholders(supplement_ids)})",
+                tuple(supplement_ids),
+            )
+        conn.execute(
+            f"UPDATE number_registry SET record_id=NULL, status='deleted', updated_at=CURRENT_TIMESTAMP WHERE number_type='contract' AND record_id IN ({_placeholders(contract_ids)})",
+            tuple(contract_ids),
+        )
         if attachment_ids:
             conn.execute(
                 f'DELETE FROM attachment WHERE attachment_id IN ({_placeholders(attachment_ids)})',

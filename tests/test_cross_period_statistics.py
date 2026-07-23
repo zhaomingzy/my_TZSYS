@@ -76,6 +76,13 @@ class CrossPeriodStatisticsTest(unittest.TestCase):
             [option['id'] for option in self.db.get_project_period_options()],
         )
 
+    def test_virtual_period_without_source_project_uses_valid_generated_code(self):
+        virtual_period_id = self.db.ensure_virtual_cross_period('Imported External Project')
+        virtual = self.db.get_project_period(virtual_period_id)
+        self.assertRegex(virtual['project_code'], r'^[A-Z0-9]{1,4}$')
+        self.assertEqual(virtual['period_code'], 'KQ')
+        self.assertRegex(virtual['project_period_code'], r'^[A-Z0-9]{1,4}-KQ$')
+
     def test_existing_cross_contract_is_migrated_to_virtual_period_without_changing_allocations(self):
         legacy_cross = self.insert_contract(self.period_a, 'CR-LEGACY', 300, 1)
         legacy_master = ensure_cross_master_record(self.db, legacy_cross)
