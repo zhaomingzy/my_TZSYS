@@ -16,7 +16,10 @@ from src.views.contract_selector import SearchableContractSelector
 from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.risk_tooltip import HoverTooltip, TreeviewCellTooltip
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
+from src.views.ui_theme import (
+    add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields,
+    make_text_readonly_selectable,
+)
 
 
 PAYMENT_STATUS = {'待审核': 0, '审核中': 1, '已付款': 2, '已驳回': 3}
@@ -1071,6 +1074,7 @@ class ContractPaymentView:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
         self.tree.bind('<Button-1>', self.on_payment_checkbox_click, add='+')
+        self.tree.bind('<Double-1>', self.on_payment_double_click, add='+')
         self.risk_cell_tooltip = TreeviewCellTooltip(self.tree, 'risk_indicator', self.risk_tooltips)
 
     def build_detail_fields(self, parent):
@@ -1157,7 +1161,8 @@ class ContractPaymentView:
         self.remark_text.pack(side=tk.LEFT, fill=tk.X, expand=True)
         remark_scrollbar = ttk.Scrollbar(remark_frame, orient=tk.VERTICAL, command=self.remark_text.yview)
         remark_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.remark_text.configure(yscrollcommand=remark_scrollbar.set, state=tk.DISABLED)
+        self.remark_text.configure(yscrollcommand=remark_scrollbar.set)
+        make_text_readonly_selectable(self.remark_text)
 
         attachment_row = row_offset + 1
         ttk.Label(parent, text='付款附件:').grid(row=attachment_row, column=0, sticky=tk.NW, padx=4, pady=3)
@@ -1289,11 +1294,23 @@ class ContractPaymentView:
         self.ledger_tools.sync_selection_button()
         return 'break'
 
+    def on_payment_double_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) == '#1':
+            return 'break'
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        self.tree.selection_set(item_id)
+        self.tree.focus(item_id)
+        self.on_select(None)
+        self.open_edit_payment()
+        return 'break'
+
     def set_remark(self, value):
         self.remark_text.configure(state=tk.NORMAL)
         self.remark_text.delete('1.0', tk.END)
         self.remark_text.insert('1.0', value or '')
-        self.remark_text.configure(state=tk.DISABLED)
+        self.remark_text.configure(state=tk.NORMAL)
 
     def update_detail_risk_indicators(self, detail):
         assessment = get_payment_row_risk_assessment(detail)

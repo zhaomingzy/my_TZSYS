@@ -20,7 +20,10 @@ from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
 from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
+from src.views.ui_theme import (
+    add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields,
+    make_text_readonly_selectable,
+)
 
 
 SETTLEMENT_STATUS = {'未结算': 0, '结算中': 1, '已结算': 2, '无需结算': 3}
@@ -49,6 +52,7 @@ LIST_COLUMNS = (
     'project_period',
     'settlement_amount',
     'settlement_type_label',
+    'settlement_status_label',
     'settlement_date',
     'updated_at',
 )
@@ -62,6 +66,7 @@ LIST_HEADERS = (
     '项目分期',
     '结算金额',
     '结算类型',
+    '结算状态',
     '结算日期',
     '更新时间',
 )
@@ -312,6 +317,9 @@ def save_settlement(database, values, settlement_id=None):
     settlement_type = values.get('settlement_type', SETTLEMENT_TYPES['阶段结算'])
     if settlement_type not in SETTLEMENT_TYPE_LABELS:
         raise ValueError('结算类型无效')
+    settlement_status = values.get('settlement_status', SETTLEMENT_STATUS['未结算'])
+    if settlement_status not in SETTLEMENT_STATUS_LABELS:
+        raise ValueError('结算状态无效')
     ensure_final_settlement_available(database, values['contract_id'], settlement_type, settlement_id)
 
     params = (
@@ -321,7 +329,7 @@ def save_settlement(database, values, settlement_id=None):
         values.get('settlement_name', ''),
         values.get('settlement_amount', 0),
         values.get('settlement_date', ''),
-        SETTLEMENT_STATUS['已结算'],
+        settlement_status,
         settlement_type,
         values.get('settlement_basis', ''),
         values.get('file_id'),
@@ -453,6 +461,7 @@ class SettlementEntryDialog:
             ('搜索合同', 0, 0),
             ('结算编号', 1, 0), ('结算名称', 1, 1),
             ('结算金额', 2, 0), ('结算日期', 2, 1), ('结算类型', 2, 2),
+            ('结算状态', 3, 0),
         ]
         for label, row, col in definitions:
             label_frame = ttk.Frame(form)
@@ -471,7 +480,7 @@ class SettlementEntryDialog:
         for label, row, col in definitions:
             if label == '搜索合同':
                 continue
-            if label == '结算类型':
+            if label in ('结算类型', '结算状态'):
                 continue
             if label == '结算日期':
                 variable = tk.StringVar()
@@ -495,22 +504,32 @@ class SettlementEntryDialog:
         self.settlement_type_combo.set('阶段结算')
         self.settlement_type_combo.grid(row=2, column=5, sticky=tk.EW, padx=4, pady=4)
 
-        ttk.Label(form, text='结算依据:').grid(row=3, column=0, sticky=tk.NE, padx=4, pady=4)
+        self.settlement_status_combo = ttk.Combobox(
+            form,
+            values=tuple(SETTLEMENT_STATUS),
+            width=16,
+            state='readonly',
+            style=SETTLEMENT_MANUAL_COMBO_STYLE,
+        )
+        self.settlement_status_combo.set('未结算')
+        self.settlement_status_combo.grid(row=3, column=1, sticky=tk.EW, padx=4, pady=4)
+
+        ttk.Label(form, text='结算依据:').grid(row=4, column=0, sticky=tk.NE, padx=4, pady=4)
         self.basis_text = tk.Text(
             form, height=4, width=40, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1,
             background='#EAF3FF', highlightthickness=1,
             highlightbackground='#B8D9FF', highlightcolor='#B8D9FF',
             insertbackground='#1C1C1E',
         )
-        self.basis_text.grid(row=3, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
-        ttk.Label(form, text='备注:').grid(row=4, column=0, sticky=tk.NE, padx=4, pady=4)
+        self.basis_text.grid(row=4, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
+        ttk.Label(form, text='备注:').grid(row=5, column=0, sticky=tk.NE, padx=4, pady=4)
         self.remark_text = tk.Text(
             form, height=3, width=40, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1,
             background='#EAF3FF', highlightthickness=1,
             highlightbackground='#B8D9FF', highlightcolor='#B8D9FF',
             insertbackground='#1C1C1E',
         )
-        self.remark_text.grid(row=4, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
+        self.remark_text.grid(row=5, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
         for col in (1, 3, 5):
             form.columnconfigure(col, weight=1)
 
@@ -552,6 +571,9 @@ class SettlementEntryDialog:
             self.set_field_value(label, value)
         self.settlement_type_combo.set(
             SETTLEMENT_TYPE_LABELS.get(row.get('settlement_type'), '阶段结算')
+        )
+        self.settlement_status_combo.set(
+            SETTLEMENT_STATUS_LABELS.get(row.get('settlement_status'), '未结算')
         )
         self.basis_text.insert('1.0', row['settlement_basis'] or '')
         self.remark_text.insert('1.0', row['remark'] or '')
@@ -679,7 +701,7 @@ class SettlementEntryDialog:
             'settlement_name': settlement_name,
             'settlement_amount': settlement_amount,
             'settlement_date': settlement_date,
-            'settlement_status': SETTLEMENT_STATUS['已结算'],
+            'settlement_status': SETTLEMENT_STATUS[self.settlement_status_combo.get()],
             'settlement_type': SETTLEMENT_TYPES[self.settlement_type_combo.get()],
             'settlement_basis': self.basis_text.get('1.0', tk.END).strip(),
             'file_id': self.existing_file_id,
@@ -770,6 +792,7 @@ class ContractSettlementView:
             height=12,
             style='Settlement.Treeview',
         )
+        self.tree.tag_configure('settlement_in_progress', background='#FFF4CC')
         style = ttk.Style(self.tree)
         style.configure('Settlement.Treeview.Heading', relief='solid', borderwidth=1)
         for column, header in zip(self.columns, self.headers):
@@ -794,6 +817,12 @@ class ContractSettlementView:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
         self.tree.bind('<Button-1>', self.on_settlement_checkbox_click, add='+')
+        self.tree.bind('<Double-1>', self.on_settlement_double_click, add='+')
+        ttk.Label(
+            main,
+            text='结算中的合同被标记为黄色高亮，以提醒结算完成后及时更新状态。',
+            style='PageHint.TLabel',
+        ).pack(anchor=tk.W, pady=(6, 0))
 
     def build_detail_fields(self, parent):
         sections = [
@@ -844,7 +873,7 @@ class ContractSettlementView:
         self.remark_text = tk.Text(parent, height=2, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1)
         self.remark_text.grid(row=row_offset, column=1, columnspan=7, sticky=tk.EW, padx=4, pady=3)
         for widget in (self.basis_text, self.remark_text):
-            widget.configure(state=tk.DISABLED)
+            make_text_readonly_selectable(widget)
         attachment_row = row_offset + 1
         ttk.Label(parent, text='结算附件:').grid(
             row=attachment_row, column=0, sticky=tk.NW, padx=4, pady=4,
@@ -898,7 +927,12 @@ class ContractSettlementView:
         target_id = selected_id if selected_id is not None else self.current_id
         for row in rows:
             checked = '☑' if row['settlement_id'] in self.checked_settlement_ids else '☐'
-            item_id = self.tree.insert('', tk.END, values=(checked,) + settlement_list_values(row, self.business_columns))
+            tags = ('settlement_in_progress',) if row.get('settlement_status') == SETTLEMENT_STATUS['结算中'] else ()
+            item_id = self.tree.insert(
+                '', tk.END,
+                values=(checked,) + settlement_list_values(row, self.business_columns),
+                tags=tags,
+            )
             if row['settlement_id'] == target_id:
                 selected_item = item_id
         autofit_treeview_columns(self.tree)
@@ -953,6 +987,18 @@ class ContractSettlementView:
             self.checked_settlement_ids.add(settlement_id)
         self.tree.set(item_id, 'selected', '☑' if settlement_id in self.checked_settlement_ids else '☐')
         self.ledger_tools.sync_selection_button()
+        return 'break'
+
+    def on_settlement_double_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) == '#1':
+            return 'break'
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        self.tree.selection_set(item_id)
+        self.tree.focus(item_id)
+        self.on_select(None)
+        self.open_edit_settlement()
         return 'break'
 
     def load_attachments(self):
@@ -1055,7 +1101,7 @@ class ContractSettlementView:
         widget.configure(state=tk.NORMAL)
         widget.delete('1.0', tk.END)
         widget.insert('1.0', value or '')
-        widget.configure(state=tk.DISABLED)
+        widget.configure(state=tk.NORMAL)
 
     def clear_detail(self):
         self.current_id = None

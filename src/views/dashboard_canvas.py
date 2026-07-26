@@ -62,6 +62,11 @@ def _ratio_text(value):
     return f'{value * 100:.1f}%'
 
 
+def _legend_summary_text(count, ratio):
+    """Return the compact count-and-ratio text used beside donut legends."""
+    return f'{int(count)}份｜{_ratio_text(ratio)}'
+
+
 def _draw_bar_amount(draw, centre_x, bar_top, amount, palette):
     """Draw a larger amount and a smaller Chinese unit just above a bar."""
     text = format_money(amount)
@@ -178,14 +183,25 @@ def build_dashboard_image(data, palette=None, width=BASE_WIDTH):
         else:
             _draw_text(draw, centre, '暂无数据', small_font, _rgb(palette['secondary']), anchor='mm')
         legend_left = group_left + radius * 2 + 20
+        legend_label_font = _font(14)
+        legend_summary_font = _font(14, True)
         for index, row in enumerate(rows):
             count = max(float(row.get('count', 0) or 0), 0)
             item_top = panel_top + 104 + index * 36
             color = series[index % len(series)]
             _rounded(draw, (legend_left, item_top, legend_left + 18, item_top + 18), 6, color)
-            _draw_text(draw, (legend_left + 28, item_top + 9), row.get('label') or '', _font(14), _rgb(palette['dark']), anchor='lm')
+            label = row.get('label') or ''
+            label_left = legend_left + 28
+            _draw_text(draw, (label_left, item_top + 9), label, legend_label_font, _rgb(palette['dark']), anchor='lm')
             ratio = count / total if total else 0
-            _draw_text(draw, (group_left + group_width - 4, item_top + 9), f'{int(count)} · {_ratio_text(ratio)}', _font(14, True), _rgb(palette['secondary']), anchor='rm')
+            summary = _legend_summary_text(count, ratio)
+            label_width = draw.textlength(label, font=legend_label_font) / SCALE
+            summary_width = draw.textlength(summary, font=legend_summary_font) / SCALE
+            summary_left = label_left + label_width + 10
+            # Keep the value close to its legend label, while preventing it
+            # from extending past the compact legend group on narrow panels.
+            summary_left = min(summary_left, group_left + group_width - 4 - summary_width)
+            _draw_text(draw, (summary_left, item_top + 9), summary, legend_summary_font, _rgb(palette['secondary']), anchor='lm')
             value = row.get('value')
             if value is not None:
                 hotspots.append(DashboardHotspot(f'{key_prefix}:{value}', (legend_left, item_top - 4, group_left + group_width, item_top + 23)))

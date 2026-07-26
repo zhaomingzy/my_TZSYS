@@ -9,15 +9,43 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
 -- ============================================================
--- 1. 项目分期台账 (项目主数据表)
+-- 1. 项目主数据
+-- ============================================================
+CREATE TABLE IF NOT EXISTS project (
+    project_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_name TEXT NOT NULL UNIQUE,
+    project_code TEXT NOT NULL UNIQUE,
+    land_area DECIMAL(18,2),
+    total_building_area DECIMAL(18,2),
+    above_ground_area DECIMAL(18,2),
+    underground_area DECIMAL(18,2),
+    floor_area DECIMAL(18,2),
+    saleable_area DECIMAL(18,2),
+    unsaleable_area DECIMAL(18,2),
+    remark TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_project_code ON project(project_code);
+
+-- ============================================================
+-- 2. 项目分期台账
 -- ============================================================
 CREATE TABLE IF NOT EXISTS project_period (
     project_period_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id          INTEGER REFERENCES project(project_id),
     project_name        TEXT    NOT NULL,
     period_name         TEXT,
     project_period_code TEXT,
     project_code        TEXT,
     period_code         TEXT,
+    land_area DECIMAL(18,2),
+    total_building_area DECIMAL(18,2),
+    above_ground_area DECIMAL(18,2),
+    underground_area DECIMAL(18,2),
+    floor_area DECIMAL(18,2),
+    saleable_area DECIMAL(18,2),
+    unsaleable_area DECIMAL(18,2),
     is_virtual_cross_period INTEGER DEFAULT 0,  -- 1=系统生成的跨期虚拟分期
     project_period_status INTEGER DEFAULT 1,  -- 1=在建, 2=完工, 3=终止
     remark              TEXT,

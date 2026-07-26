@@ -107,7 +107,7 @@ class ContractSettlementDbTest(unittest.TestCase):
         self.assertEqual(inserted['contract_id'], self.contract_id)
         self.assertEqual(inserted['project_period_id'], self.period_id)
         self.assertEqual(float(inserted['settlement_amount']), 800)
-        self.assertEqual(inserted['settlement_status'], 2)
+        self.assertEqual(inserted['settlement_status'], 1)
         master = self.db.execute_query(
             'SELECT settlement_status FROM contract_master WHERE contract_id = ?',
             (self.contract_id,),
@@ -141,6 +141,7 @@ class ContractSettlementDbTest(unittest.TestCase):
         self.assertEqual(rows[0]['contract_no'], 'HT-SET-001')
         self.assertEqual(rows[0]['project_name'], 'Project Alpha')
         self.assertEqual(rows[0]['cost_category'], '营销费用')
+        self.assertEqual(rows[0]['settlement_status_label'], '已结算')
 
         delete_settlement(self.db, settlement_id)
         self.assertIsNone(self.get_settlement(settlement_id))

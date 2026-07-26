@@ -2,12 +2,51 @@
 import os
 from datetime import date
 import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from src.utils.project_period_search import project_period_keyword_matches
 from src.runtime_paths import data_path, resource_path
 
 DB_PATH = data_path('ledger.db')
 SCHEMA_PATH = resource_path('db_schema.sql')
 COST_CATEGORIES = ('土地成本', '建安成本', '管理费用', '营销费用', '财务费用')
+AREA_FIELDS = (
+    'land_area', 'total_building_area', 'above_ground_area', 'underground_area',
+    'floor_area', 'saleable_area', 'unsaleable_area',
+)
+
+
+def normalize_area(value, label='面积', required=False):
+    text = str(value or '').strip()
+    if not text:
+        if required:
+            raise ValueError(f'{label}不能为空')
+        return None
+    try:
+        amount = Decimal(text).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        raise ValueError(f'{label}必须是有效数字')
+    if amount < 0:
+        raise ValueError(f'{label}不能小于 0')
+    return amount
+
+
+def validate_area_balance(data, label='指标', require_complete=True):
+    values = {field: normalize_area(data.get(field), field, required=require_complete) for field in AREA_FIELDS}
+    if not require_complete:
+        total = values['total_building_area']
+        above, underground = values['above_ground_area'], values['underground_area']
+        saleable, unsaleable = values['saleable_area'], values['unsaleable_area']
+        if total is not None and above is not None and underground is not None and total != above + underground:
+            raise ValueError(f'{label}总建筑面积必须等于地上建筑面积加地下建筑面积')
+        if total is not None and saleable is not None and unsaleable is not None and total != saleable + unsaleable:
+            raise ValueError(f'{label}总建筑面积必须等于可售面积加不可售面积')
+        return values
+    total = values['total_building_area']
+    if total != values['above_ground_area'] + values['underground_area']:
+        raise ValueError(f'{label}总建筑面积必须等于地上建筑面积加地下建筑面积')
+    if total != values['saleable_area'] + values['unsaleable_area']:
+        raise ValueError(f'{label}总建筑面积必须等于可售面积加不可售面积')
+    return values
 
 CONTRACT_EXPORT_FIELDS = (
     {
@@ -213,8 +252,10 @@ class DatabaseManager:
         with open(SCHEMA_PATH, 'r', encoding='utf-8') as schema_file:
             conn.executescript(schema_file.read())
 
+        self._ensure_project_period_hierarchy_columns(conn)
         self._migrate_project_period_codes(conn)
         self._migrate_existing_cross_contract_periods(conn)
+        self._migrate_project_hierarchy(conn)
         conn.execute('PRAGMA foreign_keys = ON')
         conn.commit()
         self._initialized = True
@@ -249,6 +290,73 @@ class DatabaseManager:
             conn.execute('ALTER TABLE project_period ADD COLUMN project_code TEXT')
         if 'period_code' not in columns:
             conn.execute('ALTER TABLE project_period ADD COLUMN period_code TEXT')
+
+    def _ensure_project_period_hierarchy_columns(self, conn):
+        """Add hierarchy and area fields to databases created before the project table."""
+        if not self._table_exists_conn(conn, 'project_period'):
+            return
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(project_period)').fetchall()}
+        additions = {
+            'project_id': 'INTEGER',
+            'land_area': 'DECIMAL(18,2)',
+            'total_building_area': 'DECIMAL(18,2)',
+            'above_ground_area': 'DECIMAL(18,2)',
+            'underground_area': 'DECIMAL(18,2)',
+            'floor_area': 'DECIMAL(18,2)',
+            'saleable_area': 'DECIMAL(18,2)',
+            'unsaleable_area': 'DECIMAL(18,2)',
+        }
+        for name, definition in additions.items():
+            if name not in columns:
+                conn.execute(f'ALTER TABLE project_period ADD COLUMN {name} {definition}')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_project_period_project ON project_period(project_id)')
+
+    def _migrate_project_hierarchy(self, conn):
+        """Create canonical projects from legacy periods without disturbing business IDs."""
+        rows = conn.execute(
+            '''SELECT project_period_id, project_name, project_code, period_code,
+                      COALESCE(is_virtual_cross_period, 0) AS is_virtual
+               FROM project_period ORDER BY project_period_id'''
+        ).fetchall()
+        ordinary = {}
+        for row in rows:
+            if not row['is_virtual'] and str(row['project_name'] or '').strip():
+                ordinary.setdefault(row['project_name'], row['project_code'])
+        for row in rows:
+            name = str(row['project_name'] or '').strip()
+            if not name:
+                continue
+            code = ordinary.get(name) or row['project_code'] or self._next_virtual_project_code(conn)
+            project = conn.execute('SELECT project_id, project_code FROM project WHERE project_name=?', (name,)).fetchone()
+            if not project:
+                conflict = conn.execute('SELECT project_name FROM project WHERE project_code=?', (code,)).fetchone()
+                if conflict:
+                    code = self._next_virtual_project_code(conn)
+                cursor = conn.execute(
+                    'INSERT INTO project(project_name, project_code) VALUES (?, ?)', (name, code)
+                )
+                project_id = cursor.lastrowid
+                project_code = code
+            else:
+                project_id, project_code = project['project_id'], project['project_code']
+            period_code = 'KQ' if row['is_virtual'] else row['period_code']
+            conn.execute(
+                '''UPDATE project_period
+                   SET project_id=?, project_name=?, project_code=?, period_code=?,
+                       project_period_code=? || '-' || COALESCE(?, '')
+                   WHERE project_period_id=?''',
+                (project_id, name, project_code, period_code, project_code, period_code, row['project_period_id']),
+            )
+
+        virtual_contract_ids = [row['contract_id'] for row in conn.execute(
+            '''SELECT c.contract_id FROM contract_master c
+               JOIN project_period p ON p.project_period_id=c.project_period_id
+               WHERE COALESCE(p.is_virtual_cross_period, 0)=1'''
+        ).fetchall()]
+        if virtual_contract_ids:
+            from src.services.app_settings import load_app_settings
+            from src.services.contract_numbering import renumber_system_contracts
+            renumber_system_contracts(conn, load_app_settings(), virtual_contract_ids)
 
     def _migrate_project_period_codes(self, conn):
         """Populate split codes once without truncating or overwriting confirmed values."""
@@ -490,6 +598,9 @@ class DatabaseManager:
         )
 
     def _ensure_virtual_cross_period_conn(self, conn, project_name):
+        project = conn.execute(
+            'SELECT project_id, project_code FROM project WHERE project_name=?', (project_name,)
+        ).fetchone() if self._table_exists_conn(conn, 'project') else None
         row = conn.execute(
             '''SELECT project_period_id FROM project_period
                WHERE project_name = ? AND COALESCE(is_virtual_cross_period, 0) = 1
@@ -503,15 +614,15 @@ class DatabaseManager:
                WHERE project_name=? AND COALESCE(is_virtual_cross_period,0)=0
                AND project_code IS NOT NULL ORDER BY project_period_id LIMIT 1''', (project_name,)
         ).fetchone()
-        project_code = source['project_code'] if source else None
+        project_code = project['project_code'] if project else (source['project_code'] if source else None)
         if not self._is_valid_period_code(project_code):
             project_code = self._next_virtual_project_code(conn)
         cursor = conn.execute(
             '''INSERT INTO project_period (
-                   project_name, period_name, project_period_code, project_code, period_code,
+                   project_id, project_name, period_name, project_period_code, project_code, period_code,
                    is_virtual_cross_period, project_period_status, remark
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-            (project_name, '跨期', f'{project_code}-KQ', project_code, 'KQ',
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (project['project_id'] if project else None, project_name, '跨期', f'{project_code}-KQ', project_code, 'KQ',
              1, 1, '系统自动生成的跨期虚拟分期'),
         )
         return cursor.lastrowid
@@ -631,10 +742,129 @@ class DatabaseManager:
         return self.execute_query(
             'SELECT dict_value, dict_label FROM dict_config WHERE dict_group = ? ORDER BY sort_order', (group,))
 
+    def get_projects(self):
+        return self.execute_query('SELECT * FROM project ORDER BY project_name, project_id')
+
+    def get_project(self, project_id):
+        rows = self.execute_query('SELECT * FROM project WHERE project_id=?', (project_id,))
+        return rows[0] if rows else None
+
+    def get_project_summary(self, project_id):
+        project = self.get_project(project_id)
+        if not project:
+            return None
+        sums = self.execute_query(
+            '''SELECT COUNT(*) AS period_count,
+                      COALESCE(SUM(land_area), 0) AS land_area,
+                      COALESCE(SUM(total_building_area), 0) AS total_building_area,
+                      COALESCE(SUM(above_ground_area), 0) AS above_ground_area,
+                      COALESCE(SUM(underground_area), 0) AS underground_area,
+                      COALESCE(SUM(floor_area), 0) AS floor_area,
+                      COALESCE(SUM(saleable_area), 0) AS saleable_area,
+                      COALESCE(SUM(unsaleable_area), 0) AS unsaleable_area
+               FROM project_period WHERE project_id=?
+                 AND COALESCE(is_virtual_cross_period, 0)=0''', (project_id,),
+        )[0]
+        result = dict(project)
+        result['existing'] = {field: Decimal(str(sums[field] or 0)).quantize(Decimal('0.01')) for field in AREA_FIELDS}
+        totals_complete = all(project[field] is not None for field in AREA_FIELDS)
+        result['totals_complete'] = totals_complete
+        result['pending'] = {
+            field: (Decimal(str(project[field])).quantize(Decimal('0.01')) - result['existing'][field])
+            if totals_complete else None for field in AREA_FIELDS
+        }
+        land = Decimal(str(project['land_area'] or 0))
+        result['far'] = (Decimal(str(project['floor_area'] or 0)) / land).quantize(Decimal('0.0001')) if land else None
+        result['period_count'] = sums['period_count']
+        return result
+
+    def save_project(self, project_id, data):
+        values = validate_area_balance(data, '项目', require_complete=False)
+        name = str(data.get('project_name') or '').strip()
+        code = str(data.get('project_code') or '').strip().upper()
+        if not name:
+            raise ValueError('项目名称不能为空')
+        if not re.fullmatch(r'[A-Z0-9]{1,4}', code):
+            raise ValueError('项目编码只能使用1～4位大写字母或数字')
+        conn = self.connect()
+        existing = conn.execute('SELECT project_id, project_name, project_code FROM project WHERE project_id=?', (project_id,)).fetchone() if project_id else None
+        conflict = conn.execute('SELECT project_id FROM project WHERE (project_name=? OR project_code=?) AND project_id != ?', (name, code, project_id or -1)).fetchone()
+        if conflict:
+            raise ValueError('项目名称或项目编码已存在')
+        if existing:
+            summary = self.get_project_summary(project_id)
+            for field in AREA_FIELDS:
+                if values[field] is not None and values[field] < summary['existing'][field]:
+                    raise ValueError(f'项目{field}不能小于已有分期汇总')
+        conn.execute('BEGIN')
+        try:
+            if existing:
+                conn.execute(
+                    '''UPDATE project SET project_name=?, project_code=?, land_area=?, total_building_area=?,
+                       above_ground_area=?, underground_area=?, floor_area=?, saleable_area=?, unsaleable_area=?,
+                       remark=?, updated_at=CURRENT_TIMESTAMP WHERE project_id=?''',
+                    (name, code, *[str(values[field]) if values[field] is not None else None for field in AREA_FIELDS], data.get('remark', ''), project_id),
+                )
+                if existing['project_code'] != code or existing['project_name'] != name:
+                    conn.execute('''UPDATE project_period SET project_name=?, project_code=?,
+                                  project_period_code=? || '-' || COALESCE(period_code, ''), updated_at=CURRENT_TIMESTAMP
+                                  WHERE project_id=?''', (name, code, code, project_id))
+                    contract_ids = [row['contract_id'] for row in conn.execute(
+                        '''SELECT contract_id FROM contract_master WHERE project_period_id IN
+                           (SELECT project_period_id FROM project_period WHERE project_id=?)''', (project_id,)
+                    ).fetchall()]
+                    if contract_ids:
+                        from src.services.app_settings import load_app_settings
+                        from src.services.contract_numbering import renumber_system_contracts
+                        renumber_system_contracts(conn, load_app_settings(), contract_ids)
+                saved_id = project_id
+            else:
+                cursor = conn.execute(
+                    '''INSERT INTO project(project_name, project_code, land_area, total_building_area, above_ground_area,
+                       underground_area, floor_area, saleable_area, unsaleable_area, remark)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (name, code, *[str(values[field]) if values[field] is not None else None for field in AREA_FIELDS], data.get('remark', '')),
+                )
+                saved_id = cursor.lastrowid
+            conn.commit()
+            return saved_id
+        except Exception:
+            conn.rollback()
+            raise
+
+    def delete_project(self, project_id):
+        if self.execute_query('SELECT 1 FROM project_period WHERE project_id=? LIMIT 1', (project_id,)):
+            raise ValueError('该项目仍有分期，不能删除')
+        self.execute_write('DELETE FROM project WHERE project_id=?', (project_id,))
+
+    def validate_period_areas(self, project_id, data, exclude_period_id=None):
+        values = validate_area_balance(data, '分期')
+        summary = self.get_project_summary(project_id)
+        if not summary or not summary['totals_complete']:
+            raise ValueError('请先完整维护项目总指标，再保存分期面积')
+        sql = '''SELECT COALESCE(SUM(land_area),0) AS land_area,
+                        COALESCE(SUM(total_building_area),0) AS total_building_area,
+                        COALESCE(SUM(above_ground_area),0) AS above_ground_area,
+                        COALESCE(SUM(underground_area),0) AS underground_area,
+                        COALESCE(SUM(floor_area),0) AS floor_area,
+                        COALESCE(SUM(saleable_area),0) AS saleable_area,
+                        COALESCE(SUM(unsaleable_area),0) AS unsaleable_area
+                 FROM project_period WHERE project_id=? AND COALESCE(is_virtual_cross_period,0)=0'''
+        params = [project_id]
+        if exclude_period_id:
+            sql += ' AND project_period_id != ?'
+            params.append(exclude_period_id)
+        existing = self.execute_query(sql, tuple(params))[0]
+        for field in AREA_FIELDS:
+            if Decimal(str(existing[field] or 0)) + values[field] > Decimal(str(summary[field])):
+                raise ValueError(f'分期{field}超过项目待建余额')
+        return values
+
     def get_project_periods(self, include_inactive=True, include_virtual=False, project_name=None):
         """Return project periods for selectors and ledger references."""
         sql = '''
-            SELECT project_period_id, project_name, period_name, project_period_code, project_code, period_code,
+            SELECT project_period_id, project_id, project_name, period_name, project_period_code, project_code, period_code,
+                   land_area, total_building_area, above_ground_area, underground_area, floor_area, saleable_area, unsaleable_area,
                    is_virtual_cross_period, project_period_status, remark
             FROM project_period
         '''
@@ -655,7 +885,8 @@ class DatabaseManager:
 
     def get_project_period(self, project_period_id):
         rows = self.execute_query(
-            '''SELECT project_period_id, project_name, period_name, project_period_code, project_code, period_code,
+            '''SELECT project_period_id, project_id, project_name, period_name, project_period_code, project_code, period_code,
+                      land_area, total_building_area, above_ground_area, underground_area, floor_area, saleable_area, unsaleable_area,
                       is_virtual_cross_period, project_period_status, remark
                FROM project_period
                WHERE project_period_id = ?''',
@@ -689,6 +920,19 @@ class DatabaseManager:
                ORDER BY project_name'''
         )
         return [row['project_name'] for row in rows if row['project_name']]
+
+    def get_project_code_by_name(self, project_name):
+        """Return the established code for an ordinary project, if one exists."""
+        rows = self.execute_query(
+            '''SELECT project_code FROM project_period
+               WHERE project_name = ?
+                 AND COALESCE(is_virtual_cross_period, 0) = 0
+                 AND TRIM(COALESCE(project_code, '')) <> ''
+               ORDER BY project_period_id
+               LIMIT 1''',
+            (str(project_name or '').strip(),),
+        )
+        return rows[0]['project_code'] if rows else ''
 
     def ensure_virtual_cross_period(self, project_name):
         name = str(project_name or '').strip()

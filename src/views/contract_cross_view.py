@@ -756,6 +756,17 @@ class IncompleteFieldsAllocationDialog:
         self.rows = [dict(row) for row in get_cross_allocations(database, cross_master_id)]
         self.deleted_allocation_ids = []
         self.period_options = database.get_project_period_options(include_inactive=True)
+        owner_project_name = self.master['owner_project_name'] if self.master else ''
+        if owner_project_name:
+            owner_options = [
+                option for option in self.period_options
+                if option['row']['project_name'] == owner_project_name
+            ]
+            other_options = [
+                option for option in self.period_options
+                if option['row']['project_name'] != owner_project_name
+            ]
+            self.period_options = owner_options + other_options
         summaries = get_allocation_field_summaries(database, cross_master_id)
         self.field_keys = (
             [row['key'] for row in summaries]
@@ -1172,6 +1183,7 @@ class ContractCrossView:
         add_horizontal_scrollbar(master_frame, self.master_tree)
         self.master_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.master_tree.bind('<<TreeviewSelect>>', self.on_master_select)
+        self.master_tree.bind('<Double-1>', self.on_master_double_click, add='+')
         self.master_warning_tooltip = TreeviewCellTooltip(
             self.master_tree,
             'allocation_warning',
@@ -1321,6 +1333,18 @@ class ContractCrossView:
         values = self.master_tree.item(selection[0])['values']
         self.current_cross_master_id = values[0]
         self.load_allocations(self.current_cross_master_id)
+
+    def on_master_double_click(self, event):
+        if self.master_tree.identify_region(event.x, event.y) != 'cell':
+            return 'break'
+        item_id = self.master_tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        self.master_tree.selection_set(item_id)
+        self.master_tree.focus(item_id)
+        self.on_master_select(None)
+        self.on_edit_allocation()
+        return 'break'
 
     def load_allocations(self, cross_master_id):
         for item in self.allocation_tree.get_children():

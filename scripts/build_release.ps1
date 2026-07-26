@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.2",
+    [string]$Version = "1.3.0",
     [switch]$SkipInstaller,
     [switch]$SkipPortable
 )
@@ -9,7 +9,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Staging = Join-Path $Root "packaging\staging"
 $DemoData = Join-Path $Staging "demo_data"
 $Release = Join-Path $Root "release"
-$AppName = (-join @(0x5730,0x4EA7,0x6210,0x672C,0x7EFC,0x5408,0x53F0,0x8D26,0x7BA1,0x7406,0x7CFB,0x7EDF | ForEach-Object { [char]$_ })) + "V1.2.2"
+$AppName = (-join @(0x672C,0x5730,0x6210,0x672C,0x53F0,0x8D26,0x7CFB,0x7EDF | ForEach-Object { [char]$_ }))
 
 $PyInstaller = Get-Command pyinstaller -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
 if (-not $PyInstaller) {

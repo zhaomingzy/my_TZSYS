@@ -1,14 +1,16 @@
-#define AppName "地产成本综合台账管理系统V1.2.2"
+#define AppName "本地成本台账系统"
 #define OldAppName "地产成本台账管理系统"
-#define InstallDirName "地产成本综合台账管理系统"
+#define InstallDirName "本地成本台账系统"
+#define LegacyInstallDirName "地产成本综合台账管理系统"
 #define LegacyV11AppName "地产成本综合台账管理系统V1.1"
 #define LegacyV12AppName "地产成本综合台账管理系统V1.2"
+#define LegacyV122AppName "地产成本综合台账管理系统V1.2.2"
 #define DataDirName "地产成本台账管理系统"
 #ifndef AppVersion
-  #define AppVersion "1.2.2"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\dist\地产成本综合台账管理系统V1.2.2"
+  #define SourceDir "..\dist\本地成本台账系统"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\release"
@@ -19,7 +21,7 @@ AppId={{6B10B89B-CC18-49E3-9328-041B4945BC37}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName}
-VersionInfoVersion=1.2.2.0
+VersionInfoVersion=1.3.0.0
 DefaultDirName={autopf}\{#InstallDirName}
 DefaultGroupName={#InstallDirName}
 ArchitecturesAllowed=x64compatible
@@ -65,10 +67,14 @@ Type: files; Name: "{group}\{#OldAppName}.lnk"
 ; Remove program files and shortcuts from versioned releases. ProgramData is not touched.
 Type: filesandordirs; Name: "{autopf}\{#LegacyV11AppName}"
 Type: filesandordirs; Name: "{autopf}\{#LegacyV12AppName}"
+Type: filesandordirs; Name: "{autopf}\{#LegacyV122AppName}"
+Type: filesandordirs; Name: "{autopf}\{#LegacyInstallDirName}"
 Type: filesandordirs; Name: "{commonprograms}\{#LegacyV11AppName}"
 Type: filesandordirs; Name: "{commonprograms}\{#LegacyV12AppName}"
+Type: filesandordirs; Name: "{commonprograms}\{#LegacyV122AppName}"
 Type: files; Name: "{commondesktop}\{#LegacyV11AppName}.lnk"
 Type: files; Name: "{commondesktop}\{#LegacyV12AppName}.lnk"
+Type: files; Name: "{commondesktop}\{#LegacyV122AppName}.lnk"
 
 [UninstallDelete]
 ; Deliberately keep everything below {commonappdata}\{#DataDirName}.

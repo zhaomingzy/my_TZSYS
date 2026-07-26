@@ -23,7 +23,10 @@ from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
 from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
-from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
+from src.views.ui_theme import (
+    add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields,
+    make_text_readonly_selectable,
+)
 
 
 EFFECTIVE_STATUS = {'暂估待生效': 0, '已生效': 2}
@@ -785,6 +788,7 @@ class ContractChangeView:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
         self.tree.bind('<Button-1>', self.on_change_checkbox_click, add='+')
+        self.tree.bind('<Double-1>', self.on_change_double_click, add='+')
 
     def build_detail_fields(self, parent):
         sections = [
@@ -822,7 +826,7 @@ class ContractChangeView:
             ttk.Label(parent, text=f'{label}:').grid(row=row_offset, column=0, sticky=tk.NE, padx=4, pady=3)
             text = tk.Text(parent, height=2, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1)
             text.grid(row=row_offset, column=1, columnspan=7, sticky=tk.EW, padx=4, pady=3)
-            text.configure(state=tk.DISABLED)
+            make_text_readonly_selectable(text)
             self.detail_vars[key] = text
             row_offset += 1
 
@@ -938,11 +942,23 @@ class ContractChangeView:
         self.ledger_tools.sync_selection_button()
         return 'break'
 
+    def on_change_double_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) == '#1':
+            return 'break'
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        self.tree.selection_set(item_id)
+        self.tree.focus(item_id)
+        self.on_select(None)
+        self.open_edit_change()
+        return 'break'
+
     def set_text_value(self, widget, value):
         widget.configure(state=tk.NORMAL)
         widget.delete('1.0', tk.END)
         widget.insert('1.0', value or '')
-        widget.configure(state=tk.DISABLED)
+        widget.configure(state=tk.NORMAL)
 
     def clear_detail(self):
         self.current_id = None

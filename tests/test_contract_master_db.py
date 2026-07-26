@@ -13,6 +13,8 @@ if PROJECT_ROOT not in sys.path:
 from src.models.db_manager import DatabaseManager
 from src.views.contract_master_view import (
     build_recognition_message,
+    batch_recognition_preview_row,
+    ContractEntryDialog,
     ContractMasterView,
     can_confirm_dangerous_delete,
     contract_list_values,
@@ -27,6 +29,7 @@ from src.views.contract_master_view import (
     resolve_batch_contract_no,
     resolve_contract_review_attachment,
     resolve_contract_file_id,
+    selected_batch_recognition_results,
     summarize_recognition,
     sort_contract_rows,
     validate_required_sign_date,
@@ -51,6 +54,15 @@ class ContractMasterDbTest(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self.temp_dir.cleanup()
+
+    def test_edit_dialog_refreshes_number_mode_before_save(self):
+        dialog = ContractEntryDialog.__new__(ContractEntryDialog)
+        dialog.number_settings = {'contract_number_mode': 'manual'}
+        dialog.system_number_mode = False
+        with patch('src.views.contract_master_view.load_app_settings', return_value={'contract_number_mode': 'system'}):
+            dialog.refresh_number_settings()
+        self.assertEqual(dialog.number_settings['contract_number_mode'], 'system')
+        self.assertTrue(dialog.system_number_mode)
 
     def insert_project_period(self, project_name, period_name, code):
         return self.db.execute_write(
@@ -269,6 +281,33 @@ class ContractMasterDbTest(unittest.TestCase):
 
 
 class ContractMasterViewLogicTest(unittest.TestCase):
+    def test_batch_preview_rows_default_to_importable_only_for_successful_recognition(self):
+        success = {
+            'file_path': 'C:/contracts/合同A.pdf',
+            'recognized': {'contract_no': 'HT-001', 'contract_name': '合同A', 'contract_amount_origin': '1000'},
+            'error': '',
+        }
+        failed = {'file_path': 'C:/contracts/合同B.pdf', 'recognized': {}, 'error': 'OCR 失败'}
+
+        row = batch_recognition_preview_row(success)
+        failed_row = batch_recognition_preview_row(failed)
+
+        self.assertTrue(row['selectable'])
+        self.assertEqual(row['contract_no'], 'HT-001')
+        self.assertFalse(failed_row['selectable'])
+        self.assertIn('OCR 失败', failed_row['status'])
+
+    def test_batch_preview_import_uses_only_checked_successful_results(self):
+        results = [
+            {'file_path': 'a.pdf', 'recognized': {'contract_name': 'A'}, 'error': ''},
+            {'file_path': 'b.pdf', 'recognized': {'contract_name': 'B'}, 'error': ''},
+            {'file_path': 'c.pdf', 'recognized': {}, 'error': 'OCR 失败'},
+        ]
+
+        selected = selected_batch_recognition_results(results, {1, 2})
+
+        self.assertEqual(selected, [results[1]])
+
     def test_in_system_review_attachment_rejects_missing_files_before_opening_dialog(self):
         with self.assertRaises(FileNotFoundError):
             open_contract_review_attachment(None, 'C:/missing-contract.pdf')

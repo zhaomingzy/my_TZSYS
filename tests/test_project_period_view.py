@@ -69,6 +69,75 @@ class ProjectPeriodViewTest(unittest.TestCase):
         self.assertEqual(saved['period_name'], '住宅一期')
         self.assertEqual(saved['project_period_status'], 1)
 
+    def test_selecting_existing_project_fills_its_code(self):
+        self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, project_code, period_code)
+               VALUES (?, ?, ?, ?, ?)''',
+            ('杭州项目', '一期', 'HZ-P1', 'HZ', 'P1'),
+        )
+        dialog, _ = self.create_dialog()
+        dialog.set_field_value('项目名称', '杭州项目')
+        dialog.fields['项目名称'].event_generate('<<ComboboxSelected>>')
+        self.root.update()
+        self.assertEqual(dialog.get_field_value('项目编码'), 'HZ')
+        self.assertEqual(dialog.selected_project_code, 'HZ')
+        dialog.window.destroy()
+
+    def test_confirmed_project_code_change_updates_all_periods(self):
+        first_id = self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, project_code, period_code)
+               VALUES (?, ?, ?, ?, ?)''',
+            ('杭州项目', '一期', 'HZ-P1', 'HZ', 'P1'),
+        )
+        second_id = self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, project_code, period_code, is_virtual_cross_period)
+               VALUES (?, ?, ?, ?, ?, ?)''',
+            ('杭州项目', '跨期', 'HZ-KQ', 'HZ', 'KQ', 1),
+        )
+        dialog, saved_ids = self.create_dialog()
+        dialog.set_field_value('项目名称', '杭州项目')
+        dialog.fields['项目名称'].event_generate('<<ComboboxSelected>>')
+        self.root.update()
+        dialog.set_field_value('项目编码', 'HZ2')
+        dialog.set_field_value('分期名称', '二期')
+        dialog.set_field_value('分期编码', 'P2')
+        with patch.object(project_period_view.messagebox, 'askyesno', return_value=True), patch.object(project_period_view.messagebox, 'showinfo'):
+            dialog.on_save()
+        self.assertEqual(len(saved_ids), 1)
+        first = self.get_period(first_id)
+        second = self.get_period(second_id)
+        added = self.get_period(saved_ids[0])
+        self.assertEqual((first['project_code'], first['project_period_code']), ('HZ2', 'HZ2-P1'))
+        self.assertEqual((second['project_code'], second['project_period_code']), ('HZ2', 'HZ2-KQ'))
+        self.assertEqual((added['project_code'], added['project_period_code']), ('HZ2', 'HZ2-P2'))
+
+    def test_declined_project_code_change_cancels_new_record(self):
+        existing_id = self.db.execute_write(
+            '''INSERT INTO project_period
+               (project_name, period_name, project_period_code, project_code, period_code)
+               VALUES (?, ?, ?, ?, ?)''',
+            ('杭州项目', '一期', 'HZ-P1', 'HZ', 'P1'),
+        )
+        dialog, saved_ids = self.create_dialog()
+        dialog.set_field_value('项目名称', '杭州项目')
+        dialog.fields['项目名称'].event_generate('<<ComboboxSelected>>')
+        self.root.update()
+        dialog.set_field_value('项目编码', 'HZ2')
+        dialog.set_field_value('分期名称', '二期')
+        dialog.set_field_value('分期编码', 'P2')
+        with patch.object(project_period_view.messagebox, 'askyesno', return_value=False), patch.object(project_period_view.messagebox, 'showinfo'):
+            dialog.on_save()
+        self.assertEqual(saved_ids, [])
+        self.assertEqual(self.db.execute_query(
+            'SELECT COUNT(*) AS count FROM project_period WHERE project_name=?', ('杭州项目',)
+        )[0]['count'], 1)
+        existing = self.get_period(existing_id)
+        self.assertEqual((existing['project_code'], existing['project_period_code']), ('HZ', 'HZ-P1'))
+        dialog.window.destroy()
+
     def test_selected_record_is_readonly_and_edit_dialog_backfills_status(self):
         period_id = self.db.execute_write(
             'INSERT INTO project_period (project_name, period_name, project_period_code, project_period_status, remark) VALUES (?, ?, ?, ?, ?)',

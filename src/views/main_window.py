@@ -62,7 +62,7 @@ class MainWindow:
             ttkb.Style(theme='cosmo')
         elif bootstrap_style.theme.name != 'cosmo':
             bootstrap_style.theme_use('cosmo')
-        self.root.title('地产成本综合台账管理系统V1.2.2')
+        self.root.title('本地成本台账系统')
         try:
             self.root.iconbitmap(resource_path('assets', 'app.ico'))
         except tk.TclError:
@@ -92,7 +92,7 @@ class MainWindow:
 
         brand = ttk.Frame(self.toolbar, style='Toolbar.TFrame')
         brand.grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, 24))
-        ttk.Label(brand, text='地产成本综合台账管理系统V1.2.2', style='AppTitle.TLabel').pack(anchor='w')
+        ttk.Label(brand, text='本地成本台账系统', style='AppTitle.TLabel').pack(anchor='w')
         ttk.Label(brand, text='合同成本集中管理 · 过程记录可追溯', style='AppSubtitle.TLabel').pack(anchor='w', pady=(2, 0))
 
         self.search_var = tk.StringVar()

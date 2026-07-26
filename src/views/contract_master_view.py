@@ -33,6 +33,9 @@ from src.services.contract_numbering import (
     preview_contract_number, registration as number_registration,
 )
 from src.services.credential_store import CredentialStoreError, read_api_key
+from src.services.contract_similarity import (
+    contract_similarity_signature, find_similar_contracts, similarity_reason,
+)
 from src.services.contract_deletion_service import (
     cascade_delete_contracts,
     dependency_summary_lines,
@@ -43,6 +46,7 @@ from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_
 from src.views.attachment_preview import (
     AttachmentClickPreviewController, AttachmentLinkPreviewController, AttachmentPreviewDialog,
 )
+from src.views.contract_similarity_review import ContractSimilarityReviewDialog
 from src.views.ledger_import import (
     LedgerImportDialog, normalize_mapped_row, normalize_project_period_label, project_period_match_key,
     project_names_in_source_label, source_project_names, source_project_period_count,
@@ -50,7 +54,8 @@ from src.views.ledger_import import (
 )
 from src.views.ui_theme import (
     TickCheckbutton, add_horizontal_scrollbar, autofit_treeview_columns,
-    flash_required_fields, mark_review_fields, select_all_on_focus,
+    flash_required_fields, install_treeview_cell_tooltips, make_text_readonly_selectable,
+    mark_review_fields, select_all_on_focus,
 )
 
 
@@ -764,6 +769,7 @@ class ContractEntryDialog:
         self.save_attachment_choice = None
         self.review_status = None
         self.review_risks = []
+        self.similarity_confirmed_signatures = set()
         self.number_settings = load_app_settings()
         self.system_number_mode = self.number_settings.get('contract_number_mode') == 'system'
         configure_contract_field_styles()
@@ -1301,7 +1307,15 @@ class ContractEntryDialog:
             field_mapping = {key: value for key, value in field_mapping.items() if key != 'contract_no'}
         TextReportDialog(self.window, '识别结果', recognized, field_to_label=field_mapping)
 
+    def refresh_number_settings(self):
+        """Use the active numbering policy when the dialog is saved."""
+        self.number_settings = load_app_settings()
+        self.system_number_mode = self.number_settings.get('contract_number_mode') == 'system'
+
     def on_save(self, review_status=None):
+        # Numbering settings may change while an edit dialog is open.  Use the
+        # current persisted mode so legacy/manual contracts are not skipped.
+        self.refresh_number_settings()
         contract_no = self.fields['合同编号'].get().strip()
         original_contract_no = getattr(self, 'original_contract_no', contract_no)
         contract_name = self.fields['合同名称'].get().strip()
@@ -1327,21 +1341,6 @@ class ContractEntryDialog:
         if self.settlement_required_combo.get() not in ('是', '否'):
             flash_required_fields([self.settlement_required_combo])
             return
-        if not self.contract_id:
-            duplicates = db.find_contracts_by_name(contract_name)
-            if duplicates:
-                details = '\n'.join(
-                    f"{item['contract_no']} | {item.get('sign_date') or '未填写日期'}"
-                    for item in duplicates[:5]
-                )
-                is_duplicate = messagebox.askyesno(
-                    '发现同名合同',
-                    f'系统中已存在同名合同：\n{details}\n\n是否为重复合同？\n选择“是”将不录入；选择“否”继续录入。',
-                    parent=self.window,
-                )
-                if is_duplicate:
-                    return
-
         try:
             if not sign_date:
                 flash_required_fields([self.fields['签约日期']])
@@ -1355,6 +1354,31 @@ class ContractEntryDialog:
             if non_cost_amount > origin_amount:
                 flash_required_fields([self.non_cost_amount_entry])
                 raise ValueError('不纳入成本金额不得大于签约金额')
+            if not self.contract_id:
+                similarity_values = {
+                    'contract_no': '' if self.system_number_mode else contract_no,
+                    'project_period_id': period_id,
+                    'contract_name': contract_name,
+                    'contract_party_a': self.get_field_value('甲方单位'),
+                    'contract_party_b': self.get_field_value('乙方单位'),
+                    'sign_date': sign_date,
+                    'contract_amount_origin': origin_amount,
+                }
+                signature = contract_similarity_signature(similarity_values)
+                matches = find_similar_contracts(db, similarity_values)
+                if matches and signature not in self.similarity_confirmed_signatures:
+                    details = '\n'.join(
+                        f"{item['contract_no']} | {item['contract_name']} | {similarity_reason(item)}"
+                        for item in matches[:5]
+                    )
+                    is_duplicate = messagebox.askyesno(
+                        '发现疑似重复合同',
+                        f'系统中存在高相似度合同：\n{details}\n\n是否与已有合同重复？\n选择“是”返回当前页面修改或取消；选择“否”按新合同录入。',
+                        parent=self.window,
+                    )
+                    if is_duplicate:
+                        return
+                    self.similarity_confirmed_signatures.add(signature)
             settlement_status = (
                 SETTLEMENT_STATUS['无需结算']
                 if self.settlement_required_combo.get() == '否'
@@ -1391,7 +1415,10 @@ class ContractEntryDialog:
                     )
                     if not messagebox.askyesno(
                         '确认调整合同编号',
-                        f'当前设置为系统规则自动生成，保存后合同编号将调整：\n{original_contract_no}\n→ {preview_number}\n\n相关补充合同编号会同步更新。是否继续？',
+                        f'当前合同使用历史手工编号，当前已启用系统自动编号。\n'
+                        f'保存后将按所选项目分期和成本科目重新生成编号：\n\n'
+                        f'{original_contract_no}\n→ {preview_number}\n\n'
+                        f'确认后将登记该合同的系统编号序号，相关补充合同编号会同步更新。是否继续？',
                         parent=self.window,
                     ):
                         return
@@ -1620,13 +1647,27 @@ class BatchContractImportDialog:
                     if event == 'error':
                         messagebox.showerror('批量识别失败', payload, parent=self.window)
                         return
-                    imported, failed = self.on_imported(payload, period_id)
-                    self.show_import_result(imported, failed)
+                    self.show_recognition_preview(payload, period_id)
                     return
             except queue.Empty:
                 self.window.after(100, poll_result)
 
         self.window.after(100, poll_result)
+
+    def show_recognition_preview(self, recognition_results, period_id):
+        BatchRecognitionPreviewDialog(
+            self.window,
+            recognition_results,
+            on_confirm=lambda selected: self.complete_import(selected, period_id),
+            on_close=lambda: self.window.grab_set(),
+        )
+
+    def complete_import(self, selected_results, period_id):
+        if not selected_results:
+            messagebox.showwarning('提示', '请至少勾选一份识别成功的合同后再导入', parent=self.window)
+            return
+        imported, failed = self.on_imported(selected_results, period_id)
+        self.show_import_result(imported, failed)
 
     def show_import_result(self, imported, failed):
         message = f'成功导入 {imported} 个合同。'
@@ -1636,6 +1677,150 @@ class BatchContractImportDialog:
         else:
             messagebox.showinfo('批量识别导入完成', message, parent=self.window)
         self.window.destroy()
+
+
+def batch_recognition_preview_row(result):
+    """Keep preview values compact while preserving the source result for import."""
+    recognized = result.get('recognized') or {}
+    error = str(result.get('error') or '').strip()
+    risks = '；'.join(recognized.get('_recognition_risks') or [])
+    status = f'识别失败：{error}' if error else ('需人工复核' if risks else '已识别')
+    return {
+        'file_name': os.path.basename(str(result.get('file_path') or '')),
+        'contract_no': str(recognized.get('contract_no') or '未识别'),
+        'contract_name': str(recognized.get('contract_name') or '未识别'),
+        'party_a': str(recognized.get('contract_party_a') or '未识别'),
+        'party_b': str(recognized.get('contract_party_b') or '未识别'),
+        'sign_date': str(recognized.get('sign_date') or '未识别'),
+        'amount': format_amount(recognized.get('contract_amount_origin')) if recognized.get('contract_amount_origin') else '未识别',
+        'status': status,
+        'selectable': not error,
+    }
+
+
+def selected_batch_recognition_results(results, selected_indexes):
+    return [
+        result for index, result in enumerate(results)
+        if index in selected_indexes and not result.get('error')
+    ]
+
+
+class BatchRecognitionPreviewDialog:
+    """Let users exclude uncertain batch-recognition results before database import."""
+    def __init__(self, parent, recognition_results, on_confirm, on_close=None):
+        self.results = list(recognition_results)
+        self.on_confirm = on_confirm
+        self.on_close = on_close
+        self.selected_indexes = {
+            index for index, result in enumerate(self.results) if not result.get('error')
+        }
+        self.window = tk.Toplevel(parent)
+        self.window.title('批量识别结果确认')
+        self.window.transient(parent.winfo_toplevel())
+        self.window.geometry('1180x560')
+        self.window.minsize(900, 420)
+        self.window.protocol('WM_DELETE_WINDOW', self.close)
+        self.window.grab_set()
+
+        frame = ttk.Frame(self.window, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        self.summary_var = tk.StringVar()
+        ttk.Label(
+            frame, text='请核对识别结果。默认导入全部识别成功的合同；取消勾选的条目不会导入。',
+            foreground='#6C6C70',
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        table_frame = ttk.Frame(frame)
+        table_frame.pack(fill=tk.BOTH, expand=True)
+        columns = ('selected', 'file_name', 'contract_no', 'contract_name', 'party_a', 'party_b', 'sign_date', 'amount', 'status')
+        self.tree = ttk.Treeview(table_frame, columns=columns, show='headings', selectmode='browse')
+        headers = {
+            'selected': '导入', 'file_name': '文件名', 'contract_no': '合同编号', 'contract_name': '合同名称',
+            'party_a': '甲方单位', 'party_b': '乙方单位', 'sign_date': '签约日期', 'amount': '原始金额', 'status': '识别状态',
+        }
+        widths = {
+            'selected': 58, 'file_name': 190, 'contract_no': 150, 'contract_name': 280,
+            'party_a': 180, 'party_b': 180, 'sign_date': 102, 'amount': 120, 'status': 240,
+        }
+        for column in columns:
+            self.tree.heading(column, text=headers[column])
+            self.tree.column(column, width=widths[column], stretch=False, anchor=tk.CENTER if column in {'selected', 'sign_date', 'amount'} else tk.W)
+        self.tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        vertical = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        vertical.pack(side=tk.RIGHT, fill=tk.Y)
+        horizontal = ttk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
+        horizontal.pack(side=tk.BOTTOM, fill=tk.X)
+        self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.tree.bind('<Button-1>', self.on_checkbox_click, add='+')
+        install_treeview_cell_tooltips(self.tree)
+
+        for index, result in enumerate(self.results):
+            row = batch_recognition_preview_row(result)
+            self.tree.insert(
+                '', tk.END, iid=str(index),
+                values=(
+                    '☑' if row['selectable'] else '—', row['file_name'], row['contract_no'], row['contract_name'],
+                    row['party_a'], row['party_b'], row['sign_date'], row['amount'], row['status'],
+                ),
+                tags=('failed',) if not row['selectable'] else ('risk',) if row['status'] == '需人工复核' else (),
+            )
+        self.tree.tag_configure('failed', foreground='#C62828')
+        self.tree.tag_configure('risk', foreground='#C62828')
+
+        actions = ttk.Frame(frame)
+        actions.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(actions, textvariable=self.summary_var).pack(side=tk.LEFT)
+        ttk.Button(actions, text='全选', command=lambda: self.set_all(True)).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(actions, text='取消全选', command=lambda: self.set_all(False)).pack(side=tk.RIGHT)
+        ttk.Button(actions, text='取消', command=self.close).pack(side=tk.RIGHT, padx=(18, 0))
+        self.import_button = ttk.Button(actions, text='导入已勾选项', command=self.confirm)
+        self.import_button.pack(side=tk.RIGHT, padx=(0, 6))
+        self.update_summary()
+
+    def on_checkbox_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) != '#1':
+            return
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        index = int(item_id)
+        if self.results[index].get('error'):
+            return 'break'
+        if index in self.selected_indexes:
+            self.selected_indexes.remove(index)
+        else:
+            self.selected_indexes.add(index)
+        self.tree.set(item_id, 'selected', '☑' if index in self.selected_indexes else '☐')
+        self.update_summary()
+        return 'break'
+
+    def set_all(self, selected):
+        self.selected_indexes = {
+            index for index, result in enumerate(self.results) if selected and not result.get('error')
+        }
+        for index, result in enumerate(self.results):
+            if not result.get('error'):
+                self.tree.set(str(index), 'selected', '☑' if selected else '☐')
+        self.update_summary()
+
+    def update_summary(self):
+        successful = sum(not result.get('error') for result in self.results)
+        failed = len(self.results) - successful
+        self.summary_var.set(f'已勾选 {len(self.selected_indexes)}/{successful} 份可导入合同' + (f'；识别失败 {failed} 份' if failed else ''))
+
+    def confirm(self):
+        selected = selected_batch_recognition_results(self.results, self.selected_indexes)
+        if not selected:
+            messagebox.showwarning('提示', '请至少勾选一份识别成功的合同后再导入', parent=self.window)
+            return
+        self.close()
+        self.on_confirm(selected)
+
+    def close(self):
+        if self.window.winfo_exists():
+            self.window.destroy()
+        if self.on_close:
+            self.on_close()
 
 
 class ContractMasterView:
@@ -1679,6 +1864,14 @@ class ContractMasterView:
                 ExportColumn('updated_at', '更新时间'),
             ),
             lambda row: f'{row.get("contract_name")}_{row.get("contract_no")}', 'contract_master', db,
+            extra_filters=(
+                ('乙方单位', 'contract_party_b', lambda rows: (
+                    str(row.get('contract_party_b') or '').strip() for row in rows
+                    if str(row.get('contract_party_b') or '').strip()
+                )),
+                ('成本科目归属', 'cost_category', COST_CATEGORIES),
+                ('履约状态', 'performance_status', tuple(PERFORMANCE_STATUS)),
+            ),
         )
 
         list_frame = ttk.LabelFrame(main, text='合同清单', padding=5)
@@ -1727,6 +1920,7 @@ class ContractMasterView:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
         self.tree.bind('<Button-1>', self.on_contract_checkbox_click, add='+')
+        self.tree.bind('<Double-1>', self.on_contract_double_click, add='+')
         TreeviewReviewTooltip(self.tree, 'review_marker', self.get_recognition_risk_tooltip)
         self.refresh()
 
@@ -1820,7 +2014,8 @@ class ContractMasterView:
                 self.payment_method_text.pack(side=tk.LEFT, fill=tk.X, expand=True)
                 payment_scrollbar = ttk.Scrollbar(payment_frame, orient=tk.VERTICAL, command=self.payment_method_text.yview)
                 payment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-                self.payment_method_text.configure(yscrollcommand=payment_scrollbar.set, state=tk.DISABLED)
+                self.payment_method_text.configure(yscrollcommand=payment_scrollbar.set)
+                make_text_readonly_selectable(self.payment_method_text)
                 row_offset += 1
 
         attachment_row = row_offset
@@ -1988,6 +2183,18 @@ class ContractMasterView:
         self.ledger_tools.sync_selection_button()
         return 'break'
 
+    def on_contract_double_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) == '#1':
+            return 'break'
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return 'break'
+        self.tree.selection_set(item_id)
+        self.tree.focus(item_id)
+        self.on_select(None)
+        self.open_edit_contract()
+        return 'break'
+
     def on_attachment_checkbox_click(self, event):
         if self.attachment_tree.identify_region(event.x, event.y) != 'cell' or self.attachment_tree.identify_column(event.x) != '#1':
             return
@@ -2140,7 +2347,7 @@ class ContractMasterView:
         self.payment_method_text.configure(state=tk.NORMAL)
         self.payment_method_text.delete('1.0', tk.END)
         self.payment_method_text.insert('1.0', value or '')
-        self.payment_method_text.configure(state=tk.DISABLED)
+        self.payment_method_text.configure(state=tk.NORMAL)
 
     def clear_detail(self):
         self.current_id = None
@@ -2184,6 +2391,9 @@ class ContractMasterView:
         created = duplicate_skipped = supplement_skipped = 0
         unimported = []
         cross_project_contracts = []
+        review_decisions = self._review_ledger_import_similarities(headers, rows, mapping, fields)
+        if review_decisions is None:
+            return '已取消疑似重复合同核对，未写入任何台账记录。'
         period_rows = db.execute_query(
             '''SELECT project_period_id, project_name, COALESCE(period_name, '') AS period_name, project_code, period_code
                FROM project_period WHERE COALESCE(is_virtual_cross_period, 0) = 0'''
@@ -2199,6 +2409,14 @@ class ContractMasterView:
                 supplement_skipped += 1
                 unimported.append((row_number, row, '合同名称包含“补充合同”或“补充协议”，按主合同导入规则跳过'))
                 continue
+            reviewed_match = review_decisions.get(row_number)
+            if reviewed_match:
+                match, continue_import = reviewed_match
+                if match['strict'] or not continue_import:
+                    duplicate_skipped += 1
+                    action = '严格重复，已强制跳过' if match['strict'] else '高相似度重复，用户选择跳过'
+                    unimported.append((row_number, row, f'{action}（系统合同编号：{match["contract_no"]}；{similarity_reason(match)}）'))
+                    continue
             project_period = normalize_project_period_label(values['project_period'])
             source_key = project_period_match_key(project_period)
             source_projects = source_project_names(project_period)
@@ -2286,6 +2504,42 @@ class ContractMasterView:
             result += '\n\n检测到跨项目合同，已按跨期类型录入，请确认复核：\n' + '\n'.join(lines)
         return result
 
+    def _review_ledger_import_similarities(self, headers, rows, mapping, fields):
+        entries = []
+        for row_number, row in enumerate(rows, start=2):
+            values, errors = normalize_mapped_row(headers, row, mapping, fields)
+            if errors:
+                continue
+            contract_name = values.get('contract_name', '').strip()
+            if not contract_name or '补充合同' in contract_name or '补充协议' in contract_name:
+                continue
+            proposal = {
+                'contract_no': values.get('contract_no', ''),
+                'project_period_id': None,
+                'contract_name': contract_name,
+                'contract_party_a': values.get('contract_party_a', ''),
+                'contract_party_b': values.get('contract_party_b', ''),
+                'sign_date': values.get('sign_date', ''),
+                'contract_amount_origin': values.get('contract_amount_origin', ''),
+            }
+            matches = find_similar_contracts(db, proposal)
+            if not matches:
+                continue
+            match = matches[0]
+            entries.append({
+                'key': row_number, 'source': f'第 {row_number} 行', 'proposal': proposal,
+                'match': match, 'reason': similarity_reason(match),
+            })
+        if not entries:
+            return {}
+        decisions = ContractSimilarityReviewDialog(self.parent, entries).show()
+        if decisions is None:
+            return None
+        return {
+            entry['key']: (entry['match'], bool(decisions.get(entry['key'], False)))
+            for entry in entries
+        }
+
     def import_recognized_contracts(self, file_paths, period_id):
         return self.import_recognized_results(batch_recognize_contract_files(
             file_paths,
@@ -2295,31 +2549,70 @@ class ContractMasterView:
     def import_recognized_results(self, recognition_results, period_id):
         imported = 0
         failed = []
+        pending = []
+        system_number_mode = load_app_settings().get('contract_number_mode') == 'system'
         for result in recognition_results:
             file_path = result['file_path']
             if result['error']:
                 failed.append(f'{os.path.basename(file_path)}：{result["error"]}')
                 continue
             try:
-                self.create_contract_from_recognition(file_path, result['recognized'], period_id)
-                imported += 1
+                row = recognized_to_contract_row(result['recognized'], fallback_name=file_path)
+                row['contract_no'] = resolve_batch_contract_no(result['recognized'])
+                proposal = {
+                    'contract_no': '' if system_number_mode else row['contract_no'],
+                    'project_period_id': period_id,
+                    'contract_name': row['contract_name'],
+                    'contract_party_a': row['contract_party_a'],
+                    'contract_party_b': row['contract_party_b'],
+                    'sign_date': row['sign_date'],
+                    'contract_amount_origin': parse_contract_amount_origin(row['contract_amount_origin']),
+                }
+                matches = find_similar_contracts(db, proposal)
+                pending.append({
+                    'key': len(pending), 'file_path': file_path, 'recognized': result['recognized'],
+                    'row': row, 'proposal': proposal, 'match': matches[0] if matches else None,
+                })
             except Exception as exc:
                 failed.append(f'{os.path.basename(file_path)}：{exc}')
+        review_entries = [
+            {
+                'key': item['key'], 'source': os.path.basename(item['file_path']),
+                'proposal': item['proposal'], 'match': item['match'], 'reason': similarity_reason(item['match']),
+            }
+            for item in pending if item['match']
+        ]
+        decisions = {}
+        if review_entries:
+            decisions = ContractSimilarityReviewDialog(self.parent, review_entries).show()
+            if decisions is None:
+                return 0, failed + ['已取消疑似重复合同核对，未写入任何识别结果']
+        for item in pending:
+            match = item['match']
+            if match and (match['strict'] or not decisions.get(item['key'], False)):
+                action = '严格重复，已强制跳过' if match['strict'] else '高相似度，用户选择跳过'
+                failed.append(f"{os.path.basename(item['file_path'])}：{action}（{match['contract_no']}，{similarity_reason(match)}）")
+                continue
+            try:
+                self.create_contract_from_recognition(
+                    item['file_path'], item['recognized'], period_id, prepared_row=item['row'],
+                )
+                imported += 1
+            except Exception as exc:
+                failed.append(f"{os.path.basename(item['file_path'])}：{exc}")
         self.refresh()
         return imported, failed
 
-    def create_contract_from_recognition(self, file_path, recognized, period_id):
-        row = recognized_to_contract_row(recognized, fallback_name=file_path)
+    def create_contract_from_recognition(self, file_path, recognized, period_id, prepared_row=None):
+        row = dict(prepared_row or recognized_to_contract_row(recognized, fallback_name=file_path))
         app_settings = load_app_settings()
         confidence = float(row.get('recognition_confidence') or 0)
         pending_review = (
             app_settings['require_manual_ocr_review']
             or (app_settings['warn_low_confidence'] and confidence < 0.75)
         )
-        row['contract_no'] = resolve_batch_contract_no(recognized)
-        duplicates = db.find_contracts_by_name(row['contract_name'])
-        if duplicates:
-            raise ValueError(f"合同名称已存在，未重复导入：{row['contract_name']}")
+        if not prepared_row:
+            row['contract_no'] = resolve_batch_contract_no(recognized)
         if app_settings.get('contract_number_mode') == 'system':
             period = db.get_project_period(period_id)
             prefix = build_prefix(app_settings, period.get('project_code'), period.get('period_code'), '建安成本')

@@ -8,7 +8,7 @@ demo = root / "packaging" / "staging" / "demo_data"
 datas = [
     (str(root / "db_schema.sql"), "."),
     (str(root / "assets" / "app.ico"), "assets"),
-    (str(root / "assets" / "app-icon-v1.1.png"), "assets"),
+    (str(root / "assets" / "app-icon.png"), "assets"),
     (str(root / "scripts" / "extract_pdf_text.mjs"), "scripts"),
     (str(root / "scripts" / "ocr_images_windows.ps1"), "scripts"),
 ]
@@ -29,11 +29,11 @@ a = Analysis(
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True,
-    name="地产成本综合台账管理系统V1.2.2", console=False,
+    name="本地成本台账系统", console=False,
     icon=str(root / "assets" / "app.ico") if (root / "assets" / "app.ico").is_file() else None,
     version=str(root / "packaging" / "version_info.txt"),
 )
 coll = COLLECT(
     exe, a.binaries, a.datas, strip=False, upx=False,
-    name="地产成本综合台账管理系统V1.2.2",
+    name="本地成本台账系统",
 )

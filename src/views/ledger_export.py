@@ -68,7 +68,17 @@ class LedgerFilterDialog:
         self.multi_filters = tuple(multi_filters)
         self.window = tk.Toplevel(parent)
         self.window.title('条件筛选')
-        self.window.geometry('620x520' if multi_filters else '560x330')
+        if multi_filters:
+            self.window.geometry('720x560')
+            self.window.minsize(680, 500)
+        elif extra_filters:
+            # Contract master currently adds three business filters.  Leave enough
+            # room for the bottom action bar on high-DPI Windows displays.
+            self.window.geometry('740x560')
+            self.window.minsize(680, 500)
+        else:
+            self.window.geometry('620x420')
+            self.window.minsize(560, 360)
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
         form = ttk.Frame(self.window, padding=14)
@@ -130,7 +140,7 @@ class LedgerFilterDialog:
             row_index += 1
 
         actions = ttk.Frame(form)
-        actions.grid(row=row_index, column=0, columnspan=2, sticky=tk.E, pady=(14, 0))
+        actions.grid(row=row_index, column=0, columnspan=2, sticky=tk.EW, pady=(14, 0))
         ttk.Button(actions, text='取消', command=self.window.destroy).pack(side=tk.RIGHT, padx=4)
         ttk.Button(actions, text='重置条件', command=self._reset).pack(side=tk.RIGHT, padx=4)
         ttk.Button(actions, text='应用筛选', command=self._apply).pack(side=tk.RIGHT, padx=4)
@@ -376,7 +386,7 @@ class LedgerToolController:
 
     def prepare_rows(self, rows):
         self.raw_rows = list(rows)
-        extra_keys = tuple(key for _label, key, _choices in self.extra_filters)
+        extra_keys = tuple(key for _label, key, _choices in self._resolved_extra_filters())
         multi_keys = tuple(key for _label, key, _choices in self._resolved_multi_filters())
         self.filtered_rows = filter_ledger_rows(
             self.raw_rows, self.filters, self.date_key, extra_keys=extra_keys, multi_keys=multi_keys,
@@ -411,6 +421,13 @@ class LedgerToolController:
             resolved.append((label, key, sorted(set(values))))
         return resolved
 
+    def _resolved_extra_filters(self):
+        resolved = []
+        for label, key, choices in self.extra_filters:
+            values = choices(self.raw_rows) if callable(choices) else choices
+            resolved.append((label, key, sorted(set(values))))
+        return resolved
+
     def open_filter(self):
         LedgerFilterDialog(
             self.view.parent,
@@ -419,7 +436,7 @@ class LedgerToolController:
             self.date_key,
             self.apply_filters,
             initial=self.filters,
-            extra_filters=self.extra_filters,
+            extra_filters=self._resolved_extra_filters(),
             multi_filters=self._resolved_multi_filters(),
         )
 

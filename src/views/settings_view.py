@@ -20,7 +20,7 @@ from src.services.credential_store import CredentialStoreError, delete_api_key, 
 from src.services.contract_numbering import COST_CATEGORIES, compose_number, renumber_system_contracts, system_contract_count, validate_number_settings
 from src.views.ui_theme import TickCheckbutton
 
-APP_VERSION = 'V1.2.2'
+APP_VERSION = 'V1.3.0'
 
 
 SETTINGS_SEARCH_ENTRIES = (
@@ -375,7 +375,7 @@ class SettingsView:
 
     def on_copy_diagnostics(self):
         summary = '\n'.join((
-            f'地产成本综合台账管理系统{APP_VERSION} 诊断摘要', f'Python: {platform.python_version()}',
+            f'本地成本台账系统{APP_VERSION} 诊断摘要', f'Python: {platform.python_version()}',
             f'系统: {platform.system()} {platform.release()}', f'数据库: {DB_PATH}',
             f'附件目录: {DEFAULT_UPLOAD_DIR}', f'AI服务商: {self.selected_provider()}',
             f'AI凭据: {masked_api_key(self.build_ai_settings().get("api_key"))}',

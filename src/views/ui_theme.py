@@ -28,6 +28,25 @@ FONT = ('Segoe UI', 10)
 FONT_BOLD = ('Segoe UI Semibold', 10)
 
 
+def make_text_readonly_selectable(widget):
+    """Keep a Text widget non-editable while allowing selection and copy."""
+    widget.configure(state=tk.NORMAL, cursor='xterm')
+
+    def block_edit(event):
+        if event.state & 0x4 and event.keysym.lower() in {'c', 'insert'}:
+            return None
+        if event.keysym in {
+            'Left', 'Right', 'Up', 'Down', 'Home', 'End', 'Prior', 'Next',
+            'Shift_L', 'Shift_R', 'Control_L', 'Control_R', 'Alt_L', 'Alt_R',
+        }:
+            return None
+        return 'break'
+
+    widget.bind('<KeyPress>', block_edit, add='+')
+    widget.bind('<<Paste>>', lambda _event: 'break', add='+')
+    widget.bind('<<Cut>>', lambda _event: 'break', add='+')
+
+
 def visible_treeview_columns(tree):
     """Return data columns in the same order as the Treeview currently shows."""
     display_columns = tree['displaycolumns']

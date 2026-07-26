@@ -23,7 +23,7 @@ def show_startup_error(log_path):
         error_root = tk.Tk()
         error_root.withdraw()
         messagebox.showerror(
-            '地产成本综合台账管理系统V1.2.2 启动失败',
+            '本地成本台账系统启动失败',
             f'程序启动时发生错误。\n\n错误日志：\n{log_path}',
             parent=error_root,
         )

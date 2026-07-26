@@ -2,7 +2,14 @@ import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock
 
+from src.views.contract_change_view import ContractChangeView
+from src.views.contract_cross_view import ContractCrossView
+from src.views.contract_master_view import ContractMasterView
+from src.views.contract_payment_view import ContractPaymentView
+from src.views.contract_settlement_view import ContractSettlementView
+from src.views.contract_supplement_view import ContractSupplementView
 from src.views.ui_theme import (
     autofit_treeview_columns,
     install_treeview_cell_tooltips,
@@ -28,6 +35,67 @@ class TreeviewInteractionTest(unittest.TestCase):
         tree['displaycolumns'] = ('contract_name', 'project_name')
         tree.pack()
         return tree
+
+    class FakeTree:
+        def __init__(self, column='#2'):
+            self.column = column
+            self.selected = None
+            self.focused = None
+
+        def identify_region(self, _x, _y):
+            return 'cell'
+
+        def identify_column(self, _x):
+            return self.column
+
+        def identify_row(self, _y):
+            return 'row-1'
+
+        def selection_set(self, item_id):
+            self.selected = item_id
+
+        def focus(self, item_id):
+            self.focused = item_id
+
+    def test_ledger_double_click_selects_then_opens_its_edit_dialog(self):
+        cases = (
+            (ContractMasterView, 'on_contract_double_click', 'open_edit_contract'),
+            (ContractSupplementView, 'on_supplement_double_click', 'open_edit_supplement'),
+            (ContractChangeView, 'on_change_double_click', 'open_edit_change'),
+            (ContractSettlementView, 'on_settlement_double_click', 'open_edit_settlement'),
+            (ContractPaymentView, 'on_payment_double_click', 'open_edit_payment'),
+        )
+        event = SimpleNamespace(x=10, y=10)
+        for view_type, handler_name, edit_name in cases:
+            view = view_type.__new__(view_type)
+            view.tree = self.FakeTree()
+            view.on_select = MagicMock()
+            setattr(view, edit_name, MagicMock())
+            getattr(view, handler_name)(event)
+            self.assertEqual(view.tree.selected, 'row-1')
+            self.assertEqual(view.tree.focused, 'row-1')
+            view.on_select.assert_called_once_with(None)
+            getattr(view, edit_name).assert_called_once_with()
+
+    def test_ledger_double_click_does_not_edit_from_checkbox_column(self):
+        view = ContractPaymentView.__new__(ContractPaymentView)
+        view.tree = self.FakeTree(column='#1')
+        view.on_select = MagicMock()
+        view.open_edit_payment = MagicMock()
+        self.assertEqual(view.on_payment_double_click(SimpleNamespace(x=10, y=10)), 'break')
+        view.on_select.assert_not_called()
+        view.open_edit_payment.assert_not_called()
+
+    def test_cross_allocation_double_click_selects_then_opens_editor(self):
+        view = ContractCrossView.__new__(ContractCrossView)
+        view.master_tree = self.FakeTree()
+        view.on_master_select = MagicMock()
+        view.on_edit_allocation = MagicMock()
+        view.on_master_double_click(SimpleNamespace(x=10, y=10))
+        self.assertEqual(view.master_tree.selected, 'row-1')
+        self.assertEqual(view.master_tree.focused, 'row-1')
+        view.on_master_select.assert_called_once_with(None)
+        view.on_edit_allocation.assert_called_once_with()
 
     def test_visible_columns_follow_displaycolumns_and_all(self):
         tree = self.make_tree()

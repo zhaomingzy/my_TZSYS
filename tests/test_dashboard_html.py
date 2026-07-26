@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from src.views import dashboard_html
-from src.views.dashboard_canvas import build_dashboard_image
+from src.views.dashboard_canvas import _legend_summary_text, build_dashboard_image
 from src.views.dashboard_html import build_dashboard_html, format_money
 
 
@@ -180,6 +180,10 @@ class DashboardHtmlTest(unittest.TestCase):
         image, _hotspots = build_dashboard_image(self.dashboard_data(), width=1900)
 
         self.assertEqual(image.size, (1900, 1010))
+
+    def test_native_donut_legend_uses_compact_count_and_ratio_format(self):
+        self.assertEqual(_legend_summary_text(71, 0.973), '71份｜97.3%')
+        self.assertEqual(_legend_summary_text(0, 0), '0份｜0.0%')
 
 
 if __name__ == '__main__':
