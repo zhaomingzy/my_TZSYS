@@ -242,8 +242,11 @@ def render_change_summary(paths: list[str]) -> str:
     return "\n".join(lines)
 
 
-def render_project_context(paths: list[str]) -> str:
-    head = git_output("rev-parse", "--short", "HEAD") or "尚无 Git 提交"
+def render_project_context(paths: list[str], staged: bool) -> str:
+    # During pre-commit, HEAD is the parent of the commit being created.  For a
+    # normal post-commit refresh/check, HEAD^ is that same documented baseline.
+    revision = "HEAD" if staged else "HEAD^"
+    head = git_output("rev-parse", "--short", revision) or git_output("rev-parse", "--short", "HEAD") or "尚无 Git 提交"
     lines = [
         "以下信息由工具生成，帮助 AI 判断当前代码基线；业务判断以人工维护章节为准。",
         "",
@@ -296,8 +299,8 @@ def update(staged: bool, check: bool) -> int:
         (DOCS / "07-部署文档.md", render_knowledge_status("开发、运行、部署与交付链路", changed), "自动维护：知识库状态"),
         (DOCS / "08-开发规范.md", render_knowledge_status("代码、Git 与 AI 协作规范", changed), "自动维护：知识库状态"),
         (DOCS / "09-项目待办清单.md", render_knowledge_status("当前任务、优先级与后续规划", changed), "自动维护：知识库状态"),
-        (DOCS / "10-项目上下文.md", render_project_context(changed), "自动生成：当前工程基线"),
-        (ROOT / "PROJECT_CONTEXT.md", render_project_context(changed), "自动维护区域"),
+        (DOCS / "10-项目上下文.md", render_project_context(changed, staged), "自动生成：当前工程基线"),
+        (ROOT / "PROJECT_CONTEXT.md", render_project_context(changed, staged), "自动维护区域"),
         (DOCS / "开发摘要.md", render_change_summary(changed), "自动生成：本次开发摘要"),
         (ensure_changelog(), render_changelog(changed), "待发布自动摘要"),
     ]
