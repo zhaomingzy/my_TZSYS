@@ -33,6 +33,7 @@ class ProjectPeriodEntryDialog:
         form.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
 
         self.fields = {}
+        project_names = db.get_project_names()
         definitions = [
             ('项目名称', 0),
             ('分期名称', 1),
@@ -44,6 +45,8 @@ class ProjectPeriodEntryDialog:
             ttk.Label(form, text=f'{label}:').grid(row=row, column=0, sticky=tk.NE, padx=(0, 8), pady=5)
             if label == '备注':
                 widget = tk.Text(form, width=42, height=4, wrap=tk.WORD)
+            elif label == '项目名称':
+                widget = ttk.Combobox(form, values=project_names, width=42, state='normal')
             else:
                 widget = ttk.Entry(form, width=44)
             widget.grid(row=row, column=1, sticky=tk.EW, pady=5)
@@ -62,6 +65,12 @@ class ProjectPeriodEntryDialog:
 
         if self.project_period_id:
             self.load_existing()
+
+        self.window.update_idletasks()
+        width, height = 620, 480
+        x = max((self.window.winfo_screenwidth() - width) // 2, 0)
+        y = max((self.window.winfo_screenheight() - height) // 2, 0)
+        self.window.geometry(f'{width}x{height}+{x}+{y}')
 
     def set_field_value(self, label, value):
         if label == '项目分期编码':

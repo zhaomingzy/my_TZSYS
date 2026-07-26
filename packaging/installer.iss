@@ -1,14 +1,14 @@
-#define AppName "地产成本综合台账管理系统V1.2"
+#define AppName "地产成本综合台账管理系统V1.2.2"
 #define OldAppName "地产成本台账管理系统"
 #define InstallDirName "地产成本综合台账管理系统"
 #define LegacyV11AppName "地产成本综合台账管理系统V1.1"
 #define LegacyV12AppName "地产成本综合台账管理系统V1.2"
 #define DataDirName "地产成本台账管理系统"
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.2.2"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\dist\地产成本综合台账管理系统V1.2"
+  #define SourceDir "..\dist\地产成本综合台账管理系统V1.2.2"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\release"
@@ -19,7 +19,7 @@ AppId={{6B10B89B-CC18-49E3-9328-041B4945BC37}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName}
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.2.2.0
 DefaultDirName={autopf}\{#InstallDirName}
 DefaultGroupName={#InstallDirName}
 ArchitecturesAllowed=x64compatible

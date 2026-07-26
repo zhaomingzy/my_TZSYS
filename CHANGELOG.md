@@ -18,41 +18,44 @@
 ### 涉及文件
 
 - `README.md`
-- `db_schema.sql`
+- `main.py`
+- `packaging/app_version.py`
 - `packaging/installer.iss`
 - `packaging/ledger_app.spec`
 - `packaging/version_info.txt`
-- `project_status.md`
 - `scripts/build_release.ps1`
-- `src/models/contract_recognizer.py`
 - `src/models/db_manager.py`
-- `src/qt_app/window.py`
-- `src/services/contract_service.py`
-- `src/services/dashboard_service.py`
-- `src/views/contract_change_view.py`
+- `src/services/credential_store.py`
 - `src/views/contract_cross_view.py`
 - `src/views/contract_master_view.py`
-- `src/views/contract_non_cross_view.py`
-- `src/views/contract_payment_view.py`
-- `src/views/contract_settlement_view.py`
-- `src/views/contract_supplement_view.py`
+- `src/views/dashboard_canvas.py`
 - `src/views/dashboard_html.py`
-- `src/views/export_center_view.py`
-- `src/views/help_view.py`
+- `src/views/dashboard_view.py`
 - `src/views/main_window.py`
-- `src/views/search_view.py`
+- `src/views/project_period_view.py`
 - `src/views/settings_view.py`
+- `src/views/ui_theme.py`
 - `tests/test_contract_master_db.py`
-- `tests/test_contract_recognizer.py`
-- `tests/test_contract_rollups.py`
-- `tests/test_cross_contract_db.py`
+- `tests/test_dashboard_bootstrap.py`
 - `tests/test_dashboard_html.py`
-- `tests/test_dashboard_service.py`
-- `tests/test_qt_contract_model.py`
-- `数据库设计说明.md`
+- `tests/test_treeview_interactions.py`
 
 发布时请将本区内容人工整理到对应版本标题下；该动作不由脚本自动完成。
 <!-- AUTO GENERATED END -->
+
+## [1.2.2] - 2026-07-26
+
+状态：待发布构建验证。
+
+### 新增
+
+- 原生高 DPI 仪表看板，支持指标与状态分布下钻、合同明细查看和 Excel 导出。
+- 合同导入重复检测，以及台账列宽拖拽和单元格全文悬停提示。
+
+### 修改
+
+- 统一签约金额、不纳入成本金额、纳入成本金额的业务口径。
+- 统一应用、打包、安装器和 Windows 文件版本标识为 V1.2.2 / 1.2.2.0。
 
 ## 已发布版本
 

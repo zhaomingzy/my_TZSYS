@@ -58,7 +58,7 @@ def write_api_key(provider, api_key):
     blob = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
     credential = CREDENTIALW(
         Type=CRED_TYPE_GENERIC, TargetName=_target(provider),
-        Comment='地产成本综合台账管理系统V1.1 AI 复核凭据', CredentialBlobSize=len(raw),
+        Comment='地产成本综合台账管理系统V1.2.2 AI 复核凭据', CredentialBlobSize=len(raw),
         CredentialBlob=ctypes.cast(blob, ctypes.POINTER(ctypes.c_ubyte)),
         Persist=CRED_PERSIST_LOCAL_MACHINE, UserName=str(provider),
     )

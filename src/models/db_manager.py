@@ -713,6 +713,56 @@ class DatabaseManager:
         sql += ' ORDER BY contract_id DESC'
         return self.execute_query(sql, tuple(params))
 
+    def find_contract_import_duplicates(
+        self,
+        contract_no,
+        project_period_id,
+        contract_name,
+        contract_party_a='',
+        contract_party_b='',
+        sign_date='',
+        contract_amount_origin=None,
+    ):
+        """Find existing contracts representing the same ledger-import row.
+
+        Imported contract numbers are authoritative when present.  System-numbered
+        contracts do not retain an external source number, so they are also matched
+        by a stable business fingerprint scoped to their project period.
+        """
+        number = str(contract_no or '').strip()
+        if number:
+            matches = self.execute_query(
+                '''SELECT contract_id, contract_no, contract_name
+                   FROM contract_master WHERE contract_no = ?
+                   ORDER BY contract_id DESC''',
+                (number,),
+            )
+            if matches:
+                return matches
+
+        name = str(contract_name or '').strip()
+        if not name or project_period_id is None:
+            return []
+
+        sql = '''SELECT contract_id, contract_no, contract_name
+                 FROM contract_master
+                 WHERE project_period_id = ? AND contract_name = ?'''
+        params = [project_period_id, name]
+        for column, value in (
+            ('contract_party_a', contract_party_a),
+            ('contract_party_b', contract_party_b),
+            ('sign_date', sign_date),
+        ):
+            text = str(value or '').strip()
+            if text:
+                sql += f" AND COALESCE({column}, '') = ?"
+                params.append(text)
+        if contract_amount_origin not in (None, ''):
+            sql += " AND ABS(COALESCE(contract_amount_origin, 0) - ?) < 0.005"
+            params.append(float(contract_amount_origin))
+        sql += ' ORDER BY contract_id DESC'
+        return self.execute_query(sql, tuple(params))
+
     def project_period_code_exists(self, code, exclude_id=None):
         if not code:
             return False

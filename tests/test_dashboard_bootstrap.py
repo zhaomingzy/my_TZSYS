@@ -3,6 +3,7 @@ from tkinter import ttk
 import unittest
 
 import ttkbootstrap as ttkb
+from types import SimpleNamespace
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -121,6 +122,47 @@ class DashboardBootstrapTest(unittest.TestCase):
         view.refresh.assert_not_called()
         DashboardView.set_global_search_keyword(view, '项目二')
         view.refresh.assert_called_once()
+
+    def test_dashboard_detail_rows_follow_the_clicked_visual_scope(self):
+        view = DashboardView.__new__(DashboardView)
+        view._last_dashboard_data = {
+            'contracts': [
+                {'contract_name': '合同甲', 'performance_status': 0, 'settlement_status': 2, 'change_amount': 8},
+                {'contract_name': '合同乙', 'performance_status': 1, 'settlement_status': 0, 'change_amount': 0},
+            ],
+        }
+
+        title, rows = DashboardView._detail_rows(view, 'settled_contract_count')
+        self.assertEqual(title, '已结算合同数量')
+        self.assertEqual([row['contract_name'] for row in rows], ['合同甲'])
+
+        title, rows = DashboardView._detail_rows(view, 'performance_status:1')
+        self.assertEqual(title, '履约结束')
+        self.assertEqual([row['contract_name'] for row in rows], ['合同乙'])
+
+        title, rows = DashboardView._detail_rows(view, 'change_amount')
+        self.assertEqual(title, '变更签证金额')
+        self.assertEqual([row['contract_name'] for row in rows], ['合同甲'])
+
+        title, rows = DashboardView._detail_rows(view, 'amount_comparison')
+        self.assertEqual(title, '合同产值付款对比')
+        self.assertEqual([row['contract_name'] for row in rows], ['合同甲', '合同乙'])
+
+    def test_dashboard_detail_dialog_replaces_the_previous_one(self):
+        view = DashboardView.__new__(DashboardView)
+        view.parent = Mock()
+        view._last_dashboard_data = {'contracts': []}
+        view._detail_rows = Mock(return_value=('合同数量', []))
+        old_window = Mock()
+        old_window.winfo_exists.return_value = True
+        view._detail_dialog = SimpleNamespace(window=old_window)
+
+        with patch('src.views.dashboard_view.DashboardDetailDialog') as dialog_class:
+            DashboardView._open_detail(view, 'contract_count')
+
+        old_window.destroy.assert_called_once_with()
+        dialog_class.assert_called_once_with(view.parent, '合同数量', [])
+        self.assertIs(view._detail_dialog, dialog_class.return_value)
 
     def test_keyboard_suggestion_highlight_applies_to_dashboard_immediately(self):
         class FakeListbox:

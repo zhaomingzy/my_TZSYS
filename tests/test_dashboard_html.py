@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from src.views import dashboard_html
+from src.views.dashboard_canvas import build_dashboard_image
 from src.views.dashboard_html import build_dashboard_html, format_money
 
 
@@ -19,12 +20,12 @@ class DashboardHtmlTest(unittest.TestCase):
                 'paid_amount': 30_000_000,
             },
             'performance_distribution': [
-                {'label': '履行中<script>', 'count': 2},
-                {'label': '履约结束', 'count': 1},
+                {'value': 0, 'label': '履行中<script>', 'count': 2},
+                {'value': 1, 'label': '履约结束', 'count': 1},
             ],
             'settlement_distribution': [
-                {'label': '未结算', 'count': 2},
-                {'label': '已结算', 'count': 1},
+                {'value': 0, 'label': '未结算', 'count': 2},
+                {'value': 2, 'label': '已结算', 'count': 1},
             ],
             'progress': [
                 {'key': 'settlement_amount', 'label': '结算金额', 'ratio': 0.5},
@@ -90,8 +91,18 @@ class DashboardHtmlTest(unittest.TestCase):
         self.assertIn('text-align:left !important;', html)
         self.assertIn('class="donut-color" bgcolor="#2780E3"', html)
         self.assertIn('class="donut-color" bgcolor="#3FB618"', html)
-        self.assertIn('履行中&lt;script&gt;</td><td class="donut-value">2 · 67%</td>', html)
-        self.assertIn('已结算</td><td class="donut-value">1 · 33%</td>', html)
+        self.assertIn('href="dashboard-detail://performance_status:0">履行中&lt;script&gt;</a>', html)
+        self.assertIn('href="dashboard-detail://settlement_status:2">已结算</a>', html)
+
+    def test_every_dashboard_visual_has_a_detail_link(self):
+        html = build_dashboard_html(self.dashboard_data())
+        for key in (
+            'contract_count', 'settled_contract_count', 'contract_amount_origin',
+            'change_amount', 'settlement_amount', 'output_amount_confirmed', 'paid_amount',
+            'performance_status', 'settlement_status', 'performance_status:0',
+            'settlement_status:2', 'amount_comparison',
+        ):
+            self.assertIn(f'href="dashboard-detail://{key}"', html)
 
     def test_amount_values_are_rendered_in_the_png_and_labels_remain_below(self):
         with patch('src.views.dashboard_html._amount_png', return_value='data:image/png;base64,test') as renderer:
@@ -118,7 +129,7 @@ class DashboardHtmlTest(unittest.TestCase):
         self.assertIn('metric-value money-value negative', html)
         self.assertIn('style="color:#2780E3">¥1.00亿</div>', html)
         self.assertIn('style="color:#FF0039">¥-5.00万</div>', html)
-        self.assertIn('履行中&lt;script&gt;</td><td class="donut-value">2 · 67%</td>', html)
+        self.assertIn('href="dashboard-detail://performance_status:0">履行中&lt;script&gt;</a>', html)
 
     def test_custom_palette_is_applied_without_changing_the_data_contract(self):
         html = build_dashboard_html(
@@ -152,6 +163,23 @@ class DashboardHtmlTest(unittest.TestCase):
         self.assertIn('暂无数据', html)
         self.assertIn('暂无金额数据', html)
         self.assertEqual(format_money(0), '¥0.00')
+
+    def test_native_dashboard_surface_is_antialiased_and_keeps_detail_hotspots(self):
+        image, hotspots = build_dashboard_image(self.dashboard_data(), width=1180)
+
+        self.assertEqual(image.size, (1180, 1010))
+        self.assertEqual(image.mode, 'RGB')
+        keys = {hotspot.key for hotspot in hotspots}
+        self.assertTrue({
+            'contract_count', 'change_amount', 'performance_status',
+            'performance_status:0', 'settlement_status:2',
+            'amount_comparison', 'paid_amount',
+        }.issubset(keys))
+
+    def test_native_dashboard_surface_expands_to_a_wide_viewport(self):
+        image, _hotspots = build_dashboard_image(self.dashboard_data(), width=1900)
+
+        self.assertEqual(image.size, (1900, 1010))
 
 
 if __name__ == '__main__':

@@ -1154,7 +1154,6 @@ class ContractCrossView:
             '分摊提示',
         )
         self.master_tree = ttk.Treeview(master_frame, columns=master_columns, show='headings', height=10)
-        self.master_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         for col, header_text in zip(master_columns, master_headers):
             self.master_tree.heading(col, text=header_text)
             self.master_tree.column(col, width=115, anchor=tk.W)
@@ -1171,6 +1170,7 @@ class ContractCrossView:
         master_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.master_tree.configure(yscrollcommand=master_scrollbar.set)
         add_horizontal_scrollbar(master_frame, self.master_tree)
+        self.master_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.master_tree.bind('<<TreeviewSelect>>', self.on_master_select)
         self.master_warning_tooltip = TreeviewCellTooltip(
             self.master_tree,
@@ -1222,7 +1222,6 @@ class ContractCrossView:
             show='headings',
             height=8,
         )
-        self.allocation_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         for col, header_text in zip(allocation_columns, allocation_headers):
             self.allocation_tree.heading(col, text=header_text)
             self.allocation_tree.column(col, width=105, anchor=tk.W)
@@ -1244,6 +1243,7 @@ class ContractCrossView:
         allocation_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.allocation_tree.configure(yscrollcommand=allocation_scrollbar.set)
         add_horizontal_scrollbar(allocation_frame, self.allocation_tree)
+        self.allocation_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.status_text = tk.StringVar(value='请选择一条跨期合同进行分摊分析')
         ttk.Label(main, textvariable=self.status_text).pack(fill=tk.X, pady=(8, 0), anchor=tk.W)

@@ -28,6 +28,55 @@ FONT = ('Segoe UI', 10)
 FONT_BOLD = ('Segoe UI Semibold', 10)
 
 
+def visible_treeview_columns(tree):
+    """Return data columns in the same order as the Treeview currently shows."""
+    display_columns = tree['displaycolumns']
+    if display_columns == '#all' or display_columns == ('#all',):
+        return tuple(tree['columns'])
+    return tuple(display_columns)
+
+
+class TreeviewColumnWidthController:
+    """Keep ledger columns fixed-width while the user resizes one heading."""
+
+    def __init__(self, tree):
+        self.tree = tree
+        self.resizing = False
+        self._lock_all_columns()
+        tree.bind('<ButtonPress-1>', self._on_button_press, add='+')
+        tree.bind('<ButtonRelease-1>', self._on_button_release, add='+')
+
+    def _lock_all_columns(self):
+        for column in tree_columns(self.tree):
+            self.tree.column(column, stretch=False)
+
+    def _on_button_press(self, event):
+        self.resizing = self.tree.identify_region(event.x, event.y) == 'separator'
+        if self.resizing:
+            self._lock_all_columns()
+
+    def _on_button_release(self, _event):
+        if not self.resizing:
+            return
+        self.resizing = False
+        self.tree.after_idle(self._capture_manual_widths)
+
+    def _capture_manual_widths(self):
+        try:
+            self._lock_all_columns()
+            self.tree._manual_treeview_column_widths = {
+                column: int(self.tree.column(column, 'width'))
+                for column in tree_columns(self.tree)
+            }
+        except tk.TclError:
+            return
+
+
+def tree_columns(tree):
+    """Return Treeview data columns, excluding the optional #0 tree column."""
+    return tuple(tree['columns'])
+
+
 class TickCheckbutton(tk.Frame):
     """Theme-safe checkbox with an explicit check mark instead of ttk's x glyph."""
 
@@ -53,6 +102,117 @@ class TickCheckbutton(tk.Frame):
             self.mark.create_line(5, 9, 8, 13, 14, 6, fill='white', width=2, capstyle=tk.ROUND, joinstyle=tk.ROUND)
         else:
             self.mark.create_rectangle(2, 2, 16, 16, fill=COLORS['surface'], outline=COLORS['border'])
+
+
+class TreeviewCellTooltip:
+    """Show the complete value only when a Treeview cell is visually truncated."""
+
+    def __init__(self, tree, delay=450):
+        self.tree = tree
+        self.delay = delay
+        self.popup = None
+        self.after_id = None
+        self.pending = None
+        style_name = tree.cget('style') or 'Treeview'
+        self.font = tkfont.Font(font=ttk.Style(tree).lookup(style_name, 'font') or 'TkDefaultFont')
+        tree.bind('<Motion>', self._on_motion, add='+')
+        tree.bind('<Leave>', self._hide, add='+')
+        tree.bind('<ButtonPress>', self._hide, add='+')
+        tree.bind('<Destroy>', self._on_destroy, add='+')
+
+    def _on_motion(self, event):
+        item_id = self.tree.identify_row(event.y)
+        column_token = self.tree.identify_column(event.x)
+        if not item_id or not column_token or self.tree.identify_region(event.x, event.y) != 'cell':
+            self._hide()
+            return
+        if column_token == '#0':
+            self._hide()
+            return
+        try:
+            column_index = int(column_token[1:]) - 1
+            column_id = visible_treeview_columns(self.tree)[column_index]
+        except (IndexError, ValueError):
+            self._hide()
+            return
+        value = str(self.tree.set(item_id, column_id) or '')
+        visible_width = int(self.tree.column(column_id, 'width'))
+        if not value or self.font.measure(value) <= max(visible_width - 16, 0):
+            self._hide()
+            return
+
+        pending = (item_id, column_id, value, event.x_root, event.y_root)
+        if pending[:3] == (self.pending or ())[:3]:
+            if self.popup is not None:
+                self.popup.geometry(f'+{event.x_root + 12}+{event.y_root + 18}')
+            return
+        self._hide()
+        self.pending = pending
+        self.after_id = self.tree.after(self.delay, self._show_pending)
+
+    def _show_pending(self):
+        self.after_id = None
+        if not self.pending:
+            return
+        try:
+            if not self.tree.winfo_exists():
+                return
+            _item_id, _column_id, value, x_root, y_root = self.pending
+            self.popup = tk.Toplevel(self.tree)
+            self.popup.wm_overrideredirect(True)
+            self.popup.wm_attributes('-topmost', True)
+        except tk.TclError:
+            self.popup = None
+            return
+        label = tk.Label(
+            self.popup,
+            text=value,
+            background='#1C1C1E',
+            foreground='white',
+            font=FONT,
+            justify=tk.LEFT,
+            wraplength=520,
+            padx=9,
+            pady=6,
+            relief='solid',
+            borderwidth=1,
+        )
+        label.pack()
+        self.popup.geometry(f'+{x_root + 12}+{y_root + 18}')
+
+    def _hide(self, _event=None):
+        if self.after_id is not None:
+            try:
+                self.tree.after_cancel(self.after_id)
+            except tk.TclError:
+                pass
+            self.after_id = None
+        self.pending = None
+        if self.popup is not None:
+            try:
+                self.popup.destroy()
+            except tk.TclError:
+                pass
+            self.popup = None
+
+    def _on_destroy(self, _event=None):
+        self.pending = None
+        self.after_id = None
+        if self.popup is not None:
+            try:
+                self.popup.destroy()
+            except tk.TclError:
+                pass
+            self.popup = None
+
+
+def install_treeview_cell_tooltips(tree):
+    """Attach standard full-value hover and fixed-width resize behavior."""
+    if not getattr(tree, '_cell_tooltip', None):
+        tree._cell_tooltip = TreeviewCellTooltip(tree)
+    if not getattr(tree, '_column_width_controller', None):
+        tree._column_width_controller = TreeviewColumnWidthController(tree)
+    return tree._cell_tooltip
 
 
 def apply_app_style(root):
@@ -193,6 +353,8 @@ def apply_action_button_hierarchy(container, _visited=None):
     except tk.TclError:
         return
     for child in children:
+        if isinstance(child, ttk.Treeview):
+            install_treeview_cell_tooltips(child)
         if isinstance(child, ttk.Button) and not getattr(child, '_preserve_action_style', False):
             label = child.cget('text')
             if label in {'保存', '上传'}:
@@ -208,6 +370,7 @@ def apply_action_button_hierarchy(container, _visited=None):
 
 def add_horizontal_scrollbar(container, tree, auto_hide=False):
     """Keep wide financial ledgers usable when the application window is narrow."""
+    install_treeview_cell_tooltips(tree)
     scrollbar = ttk.Scrollbar(container, orient='horizontal', command=tree.xview)
     scrollbar.pack(side='bottom', fill='x')
     if not auto_hide:
@@ -326,7 +489,11 @@ def autofit_treeview_columns(tree, min_width=72, max_width=280, sample_size=40):
     # row.  A bounded sample preserves sensible widths while keeping navigation
     # work predictable for large datasets.
     items = tree.get_children('')[:max(0, int(sample_size))]
-    for column in tree['columns']:
+    manual_widths = getattr(tree, '_manual_treeview_column_widths', {})
+    for column in tree_columns(tree):
+        if column in manual_widths:
+            tree.column(column, width=manual_widths[column], stretch=False)
+            continue
         heading = tree.heading(column, 'text') or ''
         width = heading_font.measure(str(heading)) + 26
         for item in items:

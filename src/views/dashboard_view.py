@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import ttkbootstrap as ttkb
 
@@ -9,14 +9,9 @@ from src.services.dashboard_service import (
     SETTLEMENT_STATUS_LABELS,
     get_dashboard_data,
 )
-from src.views.dashboard_html import build_dashboard_html
-from src.views.ui_theme import COLORS
-
-try:
-    from tkinterweb import HtmlFrame
-except ImportError:
-    HtmlFrame = None
-
+from src.views.dashboard_canvas import DashboardCanvas
+from src.views.dashboard_html import format_money
+from src.views.ledger_export import ExportColumn, export_rows_to_excel
 
 def get_dashboard_palette():
     """Return the active ttkbootstrap colors in renderer-friendly form."""
@@ -58,6 +53,97 @@ def dashboard_filter_field(parent, label, row, column, *, rowspan=1):
     )
     ttkb.Label(field, text=label, bootstyle='secondary').pack(anchor='w', pady=(0, 3))
     return field
+
+
+DETAIL_COLUMNS = (
+    ('contract_no', '合同编号', 150),
+    ('contract_name', '合同名称', 240),
+    ('project_period', '项目 / 分期', 190),
+    ('cost_category', '成本科目', 120),
+    ('performance_status_label', '履约状态', 100),
+    ('settlement_status_label', '结算状态', 100),
+    ('contract_amount_origin', '签约金额', 120),
+    ('contract_amount_dynamic', '动态金额', 120),
+    ('change_amount', '变更签证', 120),
+    ('settlement_amount', '结算金额', 120),
+    ('output_amount_confirmed', '确认产值', 120),
+    ('paid_amount', '已付款', 120),
+)
+DETAIL_AMOUNT_KEYS = {
+    'contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_dynamic',
+    'change_amount', 'settlement_amount', 'output_amount_confirmed', 'paid_amount',
+}
+DETAIL_EXPORT_COLUMNS = tuple(
+    ExportColumn(key, label, 'number' if key in DETAIL_AMOUNT_KEYS else 'text')
+    for key, label, _width in DETAIL_COLUMNS
+)
+
+
+class DashboardDetailDialog:
+    """Show and export the contract rows behind one dashboard data point."""
+
+    def __init__(self, parent, title, rows):
+        self.rows = list(rows)
+        self.window = tk.Toplevel(parent.winfo_toplevel())
+        self.window.title(f'{title} · 明细')
+        self.window.geometry('1180x600')
+        self.window.minsize(900, 420)
+        self.window.transient(parent.winfo_toplevel())
+
+        body = ttkb.Frame(self.window, padding=14, bootstyle='light')
+        body.pack(fill=tk.BOTH, expand=True)
+        ttkb.Label(body, text=title, font=('Microsoft YaHei UI', 13, 'bold'), bootstyle='dark').pack(anchor='w')
+        ttkb.Label(body, text=f'当前看板筛选范围内共 {len(self.rows)} 份合同', bootstyle='secondary').pack(anchor='w', pady=(2, 10))
+
+        table_frame = ttkb.Frame(body, bootstyle='light')
+        table_frame.pack(fill=tk.BOTH, expand=True)
+        keys = [key for key, _label, _width in DETAIL_COLUMNS]
+        self.tree = ttk.Treeview(table_frame, columns=keys, show='headings', selectmode='browse')
+        y_scroll = ttkb.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview, bootstyle='primary-round')
+        x_scroll = ttkb.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview, bootstyle='primary-round')
+        self.tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        self.tree.grid(row=0, column=0, sticky='nsew')
+        y_scroll.grid(row=0, column=1, sticky='ns')
+        x_scroll.grid(row=1, column=0, sticky='ew')
+        table_frame.columnconfigure(0, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+        for key, label, width in DETAIL_COLUMNS:
+            self.tree.heading(key, text=label)
+            self.tree.column(key, width=width, minwidth=80, anchor=tk.W)
+        for index, row in enumerate(self.rows):
+            self.tree.insert('', tk.END, iid=str(index), values=self._tree_values(row))
+
+        actions = ttkb.Frame(body, bootstyle='light')
+        actions.pack(fill=tk.X, pady=(10, 0))
+        dashboard_button(actions, text='下载 Excel', command=self.download, bootstyle='primary').pack(side=tk.RIGHT)
+        dashboard_button(actions, text='关闭', command=self.window.destroy, bootstyle='secondary-outline').pack(side=tk.RIGHT, padx=(0, 6))
+
+    @staticmethod
+    def _tree_values(row):
+        values = []
+        for key, _label, _width in DETAIL_COLUMNS:
+            value = row.get(key, '')
+            if key in DETAIL_AMOUNT_KEYS:
+                value = format_money(value)
+            values.append(value)
+        return values
+
+    def download(self):
+        path = filedialog.asksaveasfilename(
+            parent=self.window,
+            title='下载看板明细',
+            defaultextension='.xlsx',
+            initialfile='仪表看板明细.xlsx',
+            filetypes=[('Excel 文件', '*.xlsx')],
+        )
+        if not path:
+            return
+        try:
+            export_rows_to_excel(path, '仪表看板合同明细', self.rows, DETAIL_EXPORT_COLUMNS)
+        except Exception as exc:
+            messagebox.showerror('下载失败', str(exc), parent=self.window)
+            return
+        messagebox.showinfo('下载完成', f'已导出 {len(rows)} 份合同明细。\n\n保存位置：\n{path}', parent=self.window)
 
 
 class MultiSelectDropdown(ttkb.Frame):
@@ -245,6 +331,8 @@ class DashboardView:
         self.parent = parent
         self.metric_values = {}
         self.global_project_period_keyword = ''
+        self._last_dashboard_data = None
+        self._detail_dialog = None
         # The view is created inside a canvas-backed viewport.  Rendering HTML
         # before that viewport receives its final size makes Tkhtml reflow once
         # more when the canvas is resized, which is visible as a brief shake.
@@ -340,29 +428,8 @@ class DashboardView:
         display.grid(row=1, column=0, sticky='nsew', pady=(10, 0))
         display.columnconfigure(0, weight=1)
         display.rowconfigure(0, weight=1)
-        self.html_frame = None
-        self.html_error_var = tk.StringVar()
-        if HtmlFrame is None:
-            self.html_error_var.set('HTML 看板组件未安装，请安装 requirements.txt 中的 tkinterweb 后重启。')
-            ttk.Label(display, textvariable=self.html_error_var, foreground=COLORS['danger']).grid(
-                row=0, column=0, sticky='nsew', padx=12, pady=12,
-            )
-        else:
-            try:
-                self.html_frame = HtmlFrame(
-                    display,
-                    messages_enabled=False,
-                    horizontal_scrollbar=False,
-                    vertical_scrollbar=True,
-                    javascript_enabled=False,
-                    threading_enabled=False,
-                )
-                self.html_frame.grid(row=0, column=0, sticky='nsew')
-            except Exception as exc:
-                self.html_error_var.set(f'HTML 看板初始化失败：{exc}')
-                ttk.Label(display, textvariable=self.html_error_var, foreground=COLORS['danger']).grid(
-                    row=0, column=0, sticky='nsew', padx=12, pady=12,
-                )
+        self.dashboard_canvas = DashboardCanvas(display, on_detail=self._open_detail)
+        self.dashboard_canvas.grid(row=0, column=0, sticky='nsew')
 
     def load_filter_options(self):
         self.project_filter.set_options(db.get_project_names())
@@ -504,11 +571,53 @@ class DashboardView:
         return values or None
 
     def _render(self, data):
-        if self.html_frame is None:
-            if not self.html_error_var.get():
-                self.html_error_var.set('HTML 看板不可用，请检查 tkinterweb 安装。')
-            return
+        self._last_dashboard_data = data
         try:
-            self.html_frame.load_html(build_dashboard_html(data, palette=get_dashboard_palette()))
+            self.dashboard_canvas.update_dashboard(data, get_dashboard_palette())
         except Exception as exc:
-            messagebox.showerror('HTML 看板渲染失败', str(exc))
+            messagebox.showerror('看板渲染失败', str(exc))
+
+    def _open_detail(self, key):
+        """Open the contract detail dialog for one native dashboard hotspot."""
+        if not key or self._last_dashboard_data is None:
+            return
+        title, rows = self._detail_rows(key)
+        previous = getattr(self, '_detail_dialog', None)
+        previous_window = getattr(previous, 'window', None)
+        if previous_window is not None:
+            try:
+                if previous_window.winfo_exists():
+                    previous_window.destroy()
+            except tk.TclError:
+                # The user may have manually closed the previous dialog.
+                pass
+        self._detail_dialog = DashboardDetailDialog(self.parent, title, rows)
+
+    def _detail_rows(self, key):
+        """Return the current-scope contracts that contribute to a visual datum."""
+        rows = list((self._last_dashboard_data or {}).get('contracts') or [])
+        title_map = {
+            'contract_count': '合同数量',
+            'settled_contract_count': '已结算合同数量',
+            'contract_amount_origin': '签约金额',
+            'contract_amount_cost_included': '纳入成本金额',
+            'contract_amount_dynamic': '动态合同金额',
+            'change_amount': '变更签证金额',
+            'settlement_amount': '结算金额',
+            'output_amount_confirmed': '确认产值',
+            'paid_amount': '已付款金额',
+            'amount_comparison': '合同产值付款对比',
+            'performance_status': '履约状态分布',
+            'settlement_status': '结算状态分布',
+        }
+        if key.startswith('performance_status:'):
+            value = int(key.split(':', 1)[1])
+            return PERFORMANCE_STATUS_LABELS.get(value, '履约状态'), [row for row in rows if int(row.get('performance_status', -1)) == value]
+        if key.startswith('settlement_status:'):
+            value = int(key.split(':', 1)[1])
+            return SETTLEMENT_STATUS_LABELS.get(value, '结算状态'), [row for row in rows if int(row.get('settlement_status', -1)) == value]
+        if key == 'settled_contract_count':
+            return title_map[key], [row for row in rows if int(row.get('settlement_status', -1)) == 2]
+        if key in DETAIL_AMOUNT_KEYS:
+            return title_map.get(key, key), [row for row in rows if float(row.get(key, 0) or 0) != 0]
+        return title_map.get(key, '合同明细'), rows

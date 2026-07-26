@@ -1721,7 +1721,9 @@ class ContractMasterView:
                 scrollbar.pack_forget()
 
         self.tree.configure(yscrollcommand=update_vertical_scrollbar)
-        add_horizontal_scrollbar(list_frame, self.tree, auto_hide=True)
+        # Keep the horizontal bar available after users widen a column.  The
+        # previous auto-hide callback did not reliably run on heading drags.
+        add_horizontal_scrollbar(list_frame, self.tree)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
         self.tree.bind('<Button-1>', self.on_contract_checkbox_click, add='+')
@@ -2179,7 +2181,7 @@ class ContractMasterView:
         LedgerImportDialog(self.parent, '合同台账', fields, lambda h, r, m: self.import_ledger_rows(h, r, m, fields))
 
     def import_ledger_rows(self, headers, rows, mapping, fields):
-        created = updated = duplicate_skipped = supplement_skipped = 0
+        created = duplicate_skipped = supplement_skipped = 0
         unimported = []
         cross_project_contracts = []
         period_rows = db.execute_query(
@@ -2226,22 +2228,20 @@ class ContractMasterView:
                 continue
             number_settings = load_app_settings()
             system_number_mode = number_settings.get('contract_number_mode') == 'system'
-            duplicate = [] if system_number_mode else db.execute_query('SELECT contract_id FROM contract_master WHERE contract_no = ? AND project_period_id = ?', (values['contract_no'], project_period_id))
+            duplicate = db.find_contract_import_duplicates(
+                values['contract_no'],
+                project_period_id,
+                values['contract_name'],
+                values['contract_party_a'],
+                values['contract_party_b'],
+                values['sign_date'],
+                values['contract_amount_origin'],
+            )
             if duplicate:
-                if not messagebox.askyesno('发现重复合同', f'第 {row_number} 行合同已存在，是否覆盖更新？', parent=self.parent):
-                    duplicate_skipped += 1
-                    unimported.append((row_number, row, '与现有合同重复，用户选择跳过'))
-                    continue
-                contract_id = duplicate[0]['contract_id']
-                signing_amount = float(values['contract_amount_origin'] or 0)
-                non_cost_amount = float(values['contract_amount_non_cost'] or 0)
-                if non_cost_amount > signing_amount:
-                    unimported.append((row_number, row, '不纳入成本金额不得大于签约金额'))
-                    continue
-                db.execute_write('''UPDATE contract_master SET contract_name=?, contract_party_a=?, contract_party_b=?, sign_date=?, contract_amount_origin=?, contract_amount_non_cost=?, cost_category=?, payment_method_desc=?, project_period_id=?, is_cross_period=?, updated_at=CURRENT_TIMESTAMP WHERE contract_id=?''',
-                    (values['contract_name'], values['contract_party_a'], values['contract_party_b'], values['sign_date'], signing_amount, non_cost_amount, values['cost_category'] or '建安成本', values['payment_method_desc'], project_period_id, is_cross_period, contract_id))
-                db.refresh_contract_rollups(contract_id)
-                updated += 1
+                duplicate_skipped += 1
+                existing_no = duplicate[0].get('contract_no') or '无编号'
+                unimported.append((row_number, row, f'与数据库已有合同重复（系统合同编号：{existing_no}），已跳过'))
+                continue
             else:
                 cost_category = values['cost_category'] or '建安成本'
                 signing_amount = float(values['contract_amount_origin'] or 0)
@@ -2273,7 +2273,7 @@ class ContractMasterView:
                 cross_project_contracts.append((row_number, values['contract_no'], values['contract_name'], primary_project))
         self.refresh()
         report_path = write_unimported_contract_report(mapping.get('_source_path', ''), headers, unimported)
-        result = f'新增 {created} 条，更新 {updated} 条，重复跳过 {duplicate_skipped} 条，补充合同规则跳过 {supplement_skipped} 条，其他未导入 {len(unimported) - duplicate_skipped - supplement_skipped} 条。'
+        result = f'新增 {created} 条，重复跳过 {duplicate_skipped} 条，补充合同规则跳过 {supplement_skipped} 条，其他未导入 {len(unimported) - duplicate_skipped - supplement_skipped} 条。'
         if report_path:
             result += f'\n\n未导入合同核对文件：\n{report_path}'
         else:

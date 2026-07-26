@@ -42,30 +42,30 @@
 <!-- AUTO GENERATED START -->
 以下信息由工具生成，帮助 AI 判断当前代码基线；业务判断以人工维护章节为准。
 
-- 当前 Git 基线：`e037a72`
-- Python 源文件：88 个
+- 当前 Git 基线：`12c5db1`
+- Python 源文件：91 个
 - 数据表：13 张（来自 `db_schema.sql`）
-- 待提交业务相关文件：33 个
+- 待提交业务相关文件：22 个
 
 最近变更摘要：
 - `README.md`
-- `db_schema.sql`
+- `main.py`
+- `packaging/app_version.py`
 - `packaging/installer.iss`
 - `packaging/ledger_app.spec`
 - `packaging/version_info.txt`
-- `project_status.md`
 - `scripts/build_release.ps1`
-- `src/models/contract_recognizer.py`
 - `src/models/db_manager.py`
-- `src/qt_app/window.py`
-- `src/services/contract_service.py`
-- `src/services/dashboard_service.py`
-- `src/views/contract_change_view.py`
+- `src/services/credential_store.py`
 - `src/views/contract_cross_view.py`
 - `src/views/contract_master_view.py`
-- `src/views/contract_non_cross_view.py`
-- `src/views/contract_payment_view.py`
-- `src/views/contract_settlement_view.py`
-- `src/views/contract_supplement_view.py`
+- `src/views/dashboard_canvas.py`
 - `src/views/dashboard_html.py`
+- `src/views/dashboard_view.py`
+- `src/views/main_window.py`
+- `src/views/project_period_view.py`
+- `src/views/settings_view.py`
+- `src/views/ui_theme.py`
+- `tests/test_contract_master_db.py`
+- `tests/test_dashboard_bootstrap.py`
 <!-- AUTO GENERATED END -->

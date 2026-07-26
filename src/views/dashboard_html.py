@@ -70,6 +70,11 @@ def format_money(value):
     return f'¥{amount:,.2f}'
 
 
+def _detail_href(key):
+    """Return an internal dashboard link handled by DashboardView."""
+    return f'dashboard-detail://{escape(str(key), quote=True)}'
+
+
 def build_dashboard_html(data, palette=None):
     palette = _normalized_palette(palette)
     metric_colors = {
@@ -92,19 +97,19 @@ def build_dashboard_html(data, palette=None):
         color = metric_colors[tone]
         value_color = palette['danger'] if negative_class else color
         cards.append(
-            f'<td class="metric-cell"><div class="metric-card">'
+            f'<td class="metric-cell"><a class="detail-link metric-link" href="{_detail_href(key)}"><div class="metric-card">'
             f'<div class="metric-accent" style="background:{color}"></div>'
             f'<div class="metric-label">{escape(label)}</div>'
             f'<div class="metric-value{value_kind}{negative_class}" style="color:{value_color}">{escape(value)}</div>'
-            f'</div></td>'
+            f'</div></a></td>'
         )
     metric_rows = ''.join(
         '<tr>' + ''.join(cards[index:index + 4]) + '</tr>'
         for index in range(0, len(cards), 4)
     )
 
-    performance = _donut_chart('履约状态分布', '合同履约阶段构成', data.get('performance_distribution') or [], palette)
-    settlement = _donut_chart('结算状态分布', '合同结算进度构成', data.get('settlement_distribution') or [], palette)
+    performance = _donut_chart('履约状态分布', '合同履约阶段构成', data.get('performance_distribution') or [], 'performance_status', palette)
+    settlement = _donut_chart('结算状态分布', '合同结算进度构成', data.get('settlement_distribution') or [], 'settlement_status', palette)
     progress = _progress_chart(data.get('progress') or [], metrics, palette)
     comparison = _amount_chart(data.get('amount_comparison') or [], palette)
     return f'''<!DOCTYPE html>
@@ -123,6 +128,8 @@ table {{ border-collapse:separate; border-spacing:4px; width:100%; table-layout:
 .metric-value.count-value {{ font-size:30px; }}
 .metric-value.money-value {{ font-size:28px; }}
 .metric-value.negative {{ color:{palette['danger']}; }}
+.detail-link {{ color:inherit; text-decoration:none; }}
+.metric-link {{ display:block; cursor:pointer; }}
 .panel {{ background:{palette['bg']}; border:1px solid {palette['border']}; border-radius:8px; padding:8px 10px; vertical-align:top; }}
 .chart-table td {{ width:33.33%; }}
 .panel-title {{ color:{palette['dark']}; font-size:17px; font-weight:bold; }}
@@ -163,7 +170,7 @@ table {{ border-collapse:separate; border-spacing:4px; width:100%; table-layout:
 </div></body></html>'''
 
 
-def _donut_chart(title, subtitle, rows, palette):
+def _donut_chart(title, subtitle, rows, status_key, palette):
     series_colors = _series_colors(palette)
     total = sum(max(float(row.get('count', 0) or 0), 0) for row in rows)
     heading = (
@@ -178,17 +185,18 @@ def _donut_chart(title, subtitle, rows, palette):
         count = max(float(row.get('count', 0) or 0), 0)
         color = series_colors[index % len(series_colors)]
         label = escape(str(row.get('label') or ''))
+        detail_key = f'{status_key}:{row.get("value", "")}'
         legend.append(
             f'<tr><td class="donut-color" bgcolor="{color}" style="background-color:{color}">&nbsp;</td>'
-            f'<td class="donut-label">{label}</td>'
-            f'<td class="donut-value">{int(count)} · {count / total * 100:.0f}%</td></tr>'
+            f'<td class="donut-label"><a class="detail-link" href="{_detail_href(detail_key)}">{label}</a></td>'
+            f'<td class="donut-value"><a class="detail-link" href="{_detail_href(detail_key)}">{int(count)} · {count / total * 100:.0f}%</a></td></tr>'
         )
     chart_uri = _donut_png(rows, total, series_colors, palette)
     return (
         heading + '<div class="donut-composite"><table class="donut-layout"><tr>'
-        '<td class="donut-chart-cell" width="195"><div class="chart-wrap">'
+        f'<td class="donut-chart-cell" width="195"><a class="detail-link" href="{_detail_href(status_key)}"><div class="chart-wrap">'
         f'<img width="195" height="155" src="{chart_uri}" alt="{escape(title)}">'
-        f'<div class="chart-total"><strong>{int(total)}</strong>　份合同</div></div></td>'
+        f'<div class="chart-total"><strong>{int(total)}</strong>　份合同</div></div></a></td>'
         f'<td class="donut-legend-cell"><table class="donut-legend">{"".join(legend)}</table></td>'
         '</tr></table></div>'
     )
@@ -209,15 +217,15 @@ def _progress_chart(rows, metrics, palette):
         ratio = min(max(float(row.get('ratio', 0) or 0), 0), 1)
         color = series_colors[(index + 1) % len(series_colors)]
         bars.append(
-            f'<div class="progress-label">{escape(str(row.get("label") or ""))}　'
+            f'<a class="detail-link" href="{_detail_href(row.get("key") or "")}"><div class="progress-label">{escape(str(row.get("label") or ""))}　'
             f'<span class="progress-value">{ratio * 100:.1f}%</span></div>'
-            f'<div class="bar-track"><div class="bar-fill" style="width:{ratio * 100:.2f}%;background:{color}"></div></div>'
+            f'<div class="bar-track"><div class="bar-fill" style="width:{ratio * 100:.2f}%;background:{color}"></div></div></a>'
         )
     chart_uri = _gauge_png(gauge_ratio, palette, gauge_color)
     return (
         heading + '<div class="chart-wrap">'
-        f'<img width="210" height="124" src="{chart_uri}" alt="变更签证金额占比">'
-        f'<div class="chart-total"><strong>{change_ratio * 100:.2f}%</strong>　变更签证金额占比</div></div>'
+        f'<a class="detail-link" href="{_detail_href("change_amount")}"><img width="210" height="124" src="{chart_uri}" alt="变更签证金额占比">'
+        f'<div class="chart-total"><strong>{change_ratio * 100:.2f}%</strong>　变更签证金额占比</div></a></div>'
         + ''.join(bars)
     )
 
@@ -237,11 +245,12 @@ def _amount_chart(rows, palette):
     for index, (row, amount) in enumerate(zip(rows, amounts)):
         color = series_colors[index % len(series_colors)]
         legend_columns.append(
-            f'<td><span class="swatch" style="background:{color}"></span>'
-            f'<span class="amount-label">{escape(str(row.get("label") or ""))}</span></td>'
+            f'<td><a class="detail-link" href="{_detail_href(row.get("key") or "")}"><span class="swatch" style="background:{color}"></span>'
+            f'<span class="amount-label">{escape(str(row.get("label") or ""))}</span></a></td>'
         )
     return (
-        f'<div class="chart-wrap"><img width="760" height="215" src="{chart_uri}" alt="合同产值付款对比"></div>'
+        f'<div class="chart-wrap"><a class="detail-link" href="{_detail_href("amount_comparison")}">'
+        f'<img width="760" height="215" src="{chart_uri}" alt="合同产值付款对比"></a></div>'
         f'<table class="amount-legend"><tr>{"".join(legend_columns)}</tr></table>'
     )
 

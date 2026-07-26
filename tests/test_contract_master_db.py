@@ -221,6 +221,32 @@ class ContractMasterDbTest(unittest.TestCase):
         self.assertEqual([row['contract_id'] for row in matches], [contract_id])
         self.assertEqual(excluded, [])
 
+    def test_find_contract_import_duplicates_matches_number_or_business_fingerprint(self):
+        contract_id = self.insert_contract(
+            contract_no='HT-IMPORT-001',
+            contract_name='Imported Contract',
+            contract_party_a='Owner',
+            contract_party_b='Vendor',
+            sign_date='2026-07-08',
+            contract_amount_origin=2000,
+        )
+
+        number_match = self.db.find_contract_import_duplicates(
+            'HT-IMPORT-001', self.other_period_id, 'Different Name',
+        )
+        fingerprint_match = self.db.find_contract_import_duplicates(
+            'EXTERNAL-001', self.period_id, 'Imported Contract',
+            'Owner', 'Vendor', '2026-07-08', 2000,
+        )
+        changed_amount = self.db.find_contract_import_duplicates(
+            'EXTERNAL-001', self.period_id, 'Imported Contract',
+            'Owner', 'Vendor', '2026-07-08', 2001,
+        )
+
+        self.assertEqual([row['contract_id'] for row in number_match], [contract_id])
+        self.assertEqual([row['contract_id'] for row in fingerprint_match], [contract_id])
+        self.assertEqual(changed_amount, [])
+
     def test_contract_master_project_period_foreign_key(self):
         with self.assertRaises(sqlite3.IntegrityError):
             self.insert_contract(
