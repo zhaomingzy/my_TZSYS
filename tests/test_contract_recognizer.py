@@ -450,7 +450,7 @@ class ContractRecognizerTest(unittest.TestCase):
             '签约日期',
             '履约开始',
             '履约结束',
-            '原始金额',
+            '签约金额',
             '付款方式',
         }
 

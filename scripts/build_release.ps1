@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.2.0",
     [switch]$SkipInstaller,
     [switch]$SkipPortable
 )
@@ -9,9 +9,13 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Staging = Join-Path $Root "packaging\staging"
 $DemoData = Join-Path $Staging "demo_data"
 $Release = Join-Path $Root "release"
-$AppName = (-join @(0x5730,0x4EA7,0x6210,0x672C,0x7EFC,0x5408,0x53F0,0x8D26,0x7BA1,0x7406,0x7CFB,0x7EDF | ForEach-Object { [char]$_ })) + "V1.1"
+$AppName = (-join @(0x5730,0x4EA7,0x6210,0x672C,0x7EFC,0x5408,0x53F0,0x8D26,0x7BA1,0x7406,0x7CFB,0x7EDF | ForEach-Object { [char]$_ })) + "V1.2"
 
-if (-not (Get-Command pyinstaller -ErrorAction SilentlyContinue)) {
+$PyInstaller = Get-Command pyinstaller -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+if (-not $PyInstaller) {
+    $PyInstaller = Join-Path $Root ".venv\Scripts\pyinstaller.exe"
+}
+if (-not (Test-Path $PyInstaller)) {
     throw "PyInstaller is missing. Run: python -m pip install -r requirements-build.txt"
 }
 if (-not (Test-Path (Join-Path $Root "packaging\vendor\node.exe"))) {
@@ -34,7 +38,7 @@ try {
     Remove-Item Env:\LEDGER_APP_DATA_DIR -ErrorAction SilentlyContinue
 }
 
-& pyinstaller --noconfirm --clean (Join-Path $Root "packaging\ledger_app.spec")
+& $PyInstaller --noconfirm --clean (Join-Path $Root "packaging\ledger_app.spec")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
 
 New-Item $Release -ItemType Directory -Force | Out-Null

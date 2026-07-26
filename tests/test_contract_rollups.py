@@ -48,6 +48,36 @@ class ContractRollupTest(unittest.TestCase):
         )
         return rows[0]
 
+    def test_dynamic_amount_uses_cost_included_amount_without_final_settlement(self):
+        self.db.execute_write(
+            'UPDATE contract_master SET contract_amount_non_cost = ? WHERE contract_id = ?',
+            (200, self.contract_id),
+        )
+        self.db.refresh_contract_rollups(self.contract_id)
+        self.assertEqual(float(self.get_contract()['contract_amount_dynamic']), 800)
+
+        self.db.execute_write(
+            '''INSERT INTO contract_settlement
+               (contract_id, project_period_id, settlement_amount, settlement_type)
+               VALUES (?, ?, ?, ?)''',
+            (self.contract_id, self.period_id, 0, 2),
+        )
+        self.db.refresh_contract_rollups(self.contract_id)
+        self.assertEqual(float(self.get_contract()['contract_amount_dynamic']), 0)
+
+    def test_export_exposes_signing_and_cost_amount_fields(self):
+        self.db.execute_write(
+            'UPDATE contract_master SET contract_amount_non_cost = ? WHERE contract_id = ?',
+            (120, self.contract_id),
+        )
+        preview = self.db.build_contract_export_preview(
+            ['contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_non_cost'],
+        )
+        self.assertEqual([field['label'] for field in preview['fields']], ['签约金额', '纳入成本金额', '不纳入成本金额'])
+        self.assertEqual(preview['rows'][0]['contract_amount_origin'], 1000)
+        self.assertEqual(preview['rows'][0]['contract_amount_cost_included'], 880)
+        self.assertEqual(preview['rows'][0]['contract_amount_non_cost'], 120)
+
     def test_refresh_contract_rollups_treats_recorded_rows_as_effective(self):
         self.db.execute_write(
             '''

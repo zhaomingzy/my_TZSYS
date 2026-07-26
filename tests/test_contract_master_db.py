@@ -276,7 +276,7 @@ class ContractMasterViewLogicTest(unittest.TestCase):
         matched, general = map_recognition_risks_to_fields([
             '合同编号未识别',
             '甲方/发包人存在多个候选',
-            '原始合同金额存在接近候选',
+            '签约金额存在接近候选',
             '扫描合同，请核验 OCR 结果',
             '可用文本较少，字段依据不足',
         ])
@@ -286,7 +286,7 @@ class ContractMasterViewLogicTest(unittest.TestCase):
             [
                 ('合同编号', '合同编号未识别'),
                 ('甲方单位', '甲方/发包人存在多个候选'),
-                ('原始金额', '原始合同金额存在接近候选'),
+                ('签约金额', '签约金额存在接近候选'),
             ],
         )
         self.assertEqual(general, ['扫描合同，请核验 OCR 结果', '可用文本较少，字段依据不足'])
@@ -377,7 +377,7 @@ class ContractMasterViewLogicTest(unittest.TestCase):
             parse_contract_amount_origin('-1')
 
     def test_required_amount_rejects_blank_and_accepts_zero(self):
-        with self.assertRaisesRegex(ValueError, '原始金额不能为空'):
+        with self.assertRaisesRegex(ValueError, '签约金额不能为空'):
             validate_required_contract_amount_origin('')
         self.assertEqual(validate_required_contract_amount_origin('0'), 0)
 
@@ -423,7 +423,7 @@ class ContractMasterViewLogicTest(unittest.TestCase):
 
         self.assertIn('已识别字段：', message)
         self.assertIn('- 合同编号: HT-001', message)
-        self.assertIn('- 原始金额: 1000', message)
+        self.assertIn('- 签约金额: 1000', message)
         self.assertIn('未识别字段：', message)
 
     def test_recognition_summary_uses_default_contract_field_mapping(self):

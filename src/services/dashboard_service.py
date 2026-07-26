@@ -60,6 +60,7 @@ def get_dashboard_data(
 
     amount_keys = (
         'contract_amount_origin',
+        'contract_amount_cost_included',
         'contract_amount_dynamic',
         'change_amount',
         'settlement_amount',
@@ -120,7 +121,8 @@ def get_dashboard_data(
         ],
         'progress': progress,
         'amount_comparison': [
-            {'key': 'contract_amount_origin', 'label': '原始合同额', 'amount': metrics['contract_amount_origin']},
+            {'key': 'contract_amount_origin', 'label': '签约金额', 'amount': metrics['contract_amount_origin']},
+            {'key': 'contract_amount_cost_included', 'label': '纳入成本金额', 'amount': metrics['contract_amount_cost_included']},
             {'key': 'contract_amount_dynamic', 'label': '动态合同额', 'amount': metrics['contract_amount_dynamic']},
             {'key': 'output_amount_confirmed', 'label': '确认产值', 'amount': metrics['output_amount_confirmed']},
             {'key': 'paid_amount', 'label': '已付款金额', 'amount': metrics['paid_amount']},

@@ -279,6 +279,7 @@ def get_settlement_detail(database, settlement_id):
             c.contract_name,
             COALESCE(c.cost_category, '建安成本') AS cost_category,
             c.contract_amount_origin,
+            (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS contract_amount_cost_included,
             c.contract_amount_dynamic,
             c.settlement_amount AS contract_settlement_total,
             c.output_amount_confirmed,
@@ -805,7 +806,7 @@ class ContractSettlementView:
                 ('成本科目归属', 'cost_category'),
             ]),
             ('金额汇总', [
-                ('原始金额', 'contract_amount_origin'), ('动态金额', 'contract_amount_dynamic'),
+                ('签约金额', 'contract_amount_origin'), ('纳入成本金额', 'contract_amount_cost_included'), ('动态金额', 'contract_amount_dynamic'),
                 ('合同结算汇总', 'contract_settlement_total'), ('确认产值', 'output_amount_confirmed'),
                 ('已付金额', 'paid_amount'),
             ]),
@@ -814,7 +815,7 @@ class ContractSettlementView:
             ]),
         ]
         self.amount_keys = {
-            'settlement_amount', 'contract_amount_origin', 'contract_amount_dynamic',
+            'settlement_amount', 'contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_dynamic',
             'contract_settlement_total', 'output_amount_confirmed', 'paid_amount',
         }
         row_offset = 0

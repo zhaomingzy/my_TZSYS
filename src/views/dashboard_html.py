@@ -17,7 +17,8 @@ from PIL import Image, ImageDraw, ImageFont
 METRIC_DEFS = (
     ('contract_count', '合同数量', False, 'navy'),
     ('settled_contract_count', '已结算合同数量', False, 'teal'),
-    ('contract_amount_origin', '原始合同金额', True, 'blue'),
+    ('contract_amount_origin', '签约金额', True, 'blue'),
+    ('contract_amount_cost_included', '纳入成本金额', True, 'green'),
     ('contract_amount_dynamic', '动态合同金额', True, 'gold'),
     ('change_amount', '变更签证金额', True, 'violet'),
     ('settlement_amount', '结算金额', True, 'cyan'),

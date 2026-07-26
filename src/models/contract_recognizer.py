@@ -27,7 +27,7 @@ CONTRACT_NUMBER_LABEL_PATTERN = re.compile(r'(?:合同编号|合同号|协议编
 RISK_FIELD_LABELS = {
     'contract_no': '合同编号', 'contract_name': '合同名称',
     'contract_party_a': '甲方/发包人', 'contract_party_b': '乙方/承包人',
-    'sign_date': '签约日期', 'contract_amount_origin': '原始合同金额',
+    'sign_date': '签约日期', 'contract_amount_origin': '签约金额',
 }
 
 
@@ -288,7 +288,7 @@ def build_recognition_risks(text, recognized, document, ignored_fields=()):
             risks.append(f"{RISK_FIELD_LABELS[field]}存在多个候选")
     amount_candidates = extract_contract_amount_candidates(text)
     if len(amount_candidates) > 1 and abs(amount_candidates[0][0] - amount_candidates[1][0]) < 25:
-        risks.append('原始合同金额存在接近候选')
+        risks.append('签约金额存在接近候选')
     return list(dict.fromkeys(risks))
 
 

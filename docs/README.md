@@ -1,7 +1,7 @@
 # 地产成本综合台账管理系统文档中心
 
 > 文档版本：1.0  
-> 更新时间：2026-07-23<br>
+> 更新时间：2026-07-26<br>
 > 当前状态：已基线化  
 > 事实基线：当前工作区源码、`db_schema.sql`、测试与打包脚本
 
@@ -29,10 +29,10 @@
 
 ## 当前验证基线
 
-2026-07-23 在 Windows/Python 环境执行：
+2026-07-26 在 Windows/Python 环境执行：
 
 - `python scripts\validate_database.py`：通过；脚本验证 11 张核心表和 25 条字典数据。
-- `python -m unittest discover -s tests -v`：281 项测试通过。
+- `python -m unittest discover -s tests -v`：284 项测试通过。
 - `python -m compileall -q main.py src scripts tests`：通过。
 
 注意：`db_schema.sql` 实际定义 13 张业务表（包含 `contract_cross_allocation_mode`、`ledger_import_pending`），数据库校验脚本当前仅覆盖其中 11 张，已列入待办。

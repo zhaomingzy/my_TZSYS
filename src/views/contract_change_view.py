@@ -340,6 +340,7 @@ def get_contract_change_detail(database, change_id):
             c.contract_no,
             c.contract_name,
             c.contract_amount_origin,
+            (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS contract_amount_cost_included,
             c.contract_amount_dynamic,
             p.project_name,
             p.period_name,
@@ -794,13 +795,13 @@ class ContractChangeView:
                 ('签证日期', 'sign_date'), ('成本科目归属', 'cost_category'),
             ]),
             ('金额', [
-                ('增减金额', 'change_amount'), ('原合同金额', 'contract_amount_origin'), ('动态合同金额', 'contract_amount_dynamic'),
+                ('增减金额', 'change_amount'), ('签约金额', 'contract_amount_origin'), ('纳入成本金额', 'contract_amount_cost_included'), ('动态合同金额', 'contract_amount_dynamic'),
             ]),
             ('记录信息', [
                 ('创建时间', 'created_at'), ('更新时间', 'updated_at'),
             ]),
         ]
-        self.amount_keys = {'change_amount', 'contract_amount_origin', 'contract_amount_dynamic'}
+        self.amount_keys = {'change_amount', 'contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_dynamic'}
         self.detail_text_keys = {'change_content', 'remark'}
         row_offset = 0
         for title, fields in sections:

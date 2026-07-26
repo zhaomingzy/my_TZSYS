@@ -76,6 +76,22 @@ class CrossContractDbTest(unittest.TestCase):
         self.assertEqual(rows[0]['project_period_id'], self.period_1)
         self.assertEqual(float(rows[0]['origin_contract_amount']), 1000)
 
+    def test_cost_included_allocation_drives_ratio_and_keeps_signing_display(self):
+        contract_id = self.insert_contract()
+        self.db.execute_write(
+            'UPDATE contract_master SET contract_amount_non_cost = ? WHERE contract_id = ?',
+            (200, contract_id),
+        )
+        cross_master_id = ensure_cross_master_record(self.db, contract_id)
+        save_cross_allocation(self.db, cross_master_id, self.period_1, 50, 400)
+        save_cross_allocation(self.db, cross_master_id, self.period_2, 50, 400)
+        rows = get_cross_allocations(self.db, cross_master_id)
+        self.assertEqual([float(row['allocated_cost_included_amount']) for row in rows], [400, 400])
+        self.assertEqual([float(row['allocated_origin_amount']) for row in rows], [500, 500])
+        completion = get_allocation_field_summaries(self.db, cross_master_id)[0]
+        self.assertEqual(completion['label'], '纳入成本金额')
+        self.assertTrue(completion['complete'])
+
     def test_master_rows_expose_original_contract_amounts_not_allocation_totals(self):
         contract_id = self.insert_contract()
         cross_master_id = ensure_cross_master_record(self.db, contract_id)
@@ -211,7 +227,7 @@ class CrossContractDbTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '分摊比例不能为负'):
             save_cross_allocation(self.db, cross_master_id, self.period_1, -1, 100)
 
-        with self.assertRaisesRegex(ValueError, '原始分摊金额不能为负'):
+        with self.assertRaisesRegex(ValueError, '纳入成本分摊金额不能为负'):
             save_cross_allocation(self.db, cross_master_id, self.period_1, 10, -100)
 
     def test_new_allocation_defaults_to_unallocated_ratio_and_amount(self):

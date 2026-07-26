@@ -81,10 +81,12 @@ DETAIL_AMOUNT_KEYS = {
     'contract_paid_amount',
     'contract_output_amount_confirmed',
     'contract_amount_origin',
+    'contract_amount_cost_included',
     'contract_amount_dynamic',
 }
 PAYMENT_AMOUNT_KEYS = DETAIL_AMOUNT_KEYS - {
     'contract_amount_origin',
+    'contract_amount_cost_included',
     'contract_amount_dynamic',
 }
 MANUAL_DETAIL_KEYS = {
@@ -430,7 +432,9 @@ def get_payment_detail(database, payment_application_id):
                pay.payment_date, pay.payment_method, pay.payment_status,
                pay.file_id, pay.remark, pay.created_at, pay.updated_at,
                c.contract_no, c.contract_name, COALESCE(c.cost_category, '建安成本') AS cost_category,
-               c.contract_amount_origin, c.contract_amount_dynamic,
+               c.contract_amount_origin,
+               (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS contract_amount_cost_included,
+               c.contract_amount_dynamic,
                COALESCE(pay.before_payment_paid_amount, 0)
                    + COALESCE(pay.current_application_amount, 0) AS contract_paid_amount,
                CASE WHEN COALESCE(c.contract_amount_dynamic, 0) > 0
@@ -1073,7 +1077,7 @@ class ContractPaymentView:
         sections = [
             ('基础信息', [
                 ('付款批次/期次', 'payment_batch_no'), ('合同名称', 'contract_name'),
-                ('合同编号', 'contract_no'), ('合同原始金额', 'contract_amount_origin'),
+                ('合同编号', 'contract_no'), ('签约金额', 'contract_amount_origin'), ('纳入成本金额', 'contract_amount_cost_included'),
                 ('合同动态金额', 'contract_amount_dynamic'), ('付款日期', 'payment_date'),
                 ('项目分期', 'project_period'), ('成本科目归属', 'cost_category'),
             ]),

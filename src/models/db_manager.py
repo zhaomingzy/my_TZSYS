@@ -42,9 +42,23 @@ CONTRACT_EXPORT_FIELDS = (
     },
     {
         'key': 'contract_amount_origin',
-        'label': '原始金额',
+        'label': '签约金额',
         'expr': 'c.contract_amount_origin',
         'default': True,
+        'kind': 'number',
+    },
+    {
+        'key': 'contract_amount_cost_included',
+        'label': '纳入成本金额',
+        'expr': '(COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0))',
+        'default': True,
+        'kind': 'number',
+    },
+    {
+        'key': 'contract_amount_non_cost',
+        'label': '不纳入成本金额',
+        'expr': 'COALESCE(c.contract_amount_non_cost, 0)',
+        'default': False,
         'kind': 'number',
     },
     {
@@ -189,6 +203,7 @@ class DatabaseManager:
         self._ensure_project_period_code_columns(conn)
         self._ensure_contract_settlement_required_column(conn)
         self._ensure_contract_cost_category_column(conn)
+        self._ensure_contract_cost_amount_columns(conn)
         deleted_attachment_paths = self._ensure_contract_settlement_type_column(conn)
         self._ensure_contract_ocr_review_status_column(conn)
         self._ensure_contract_recognition_risk_summary_column(conn)
@@ -216,6 +231,12 @@ class DatabaseManager:
             conn.execute(
                 'ALTER TABLE project_period ADD COLUMN is_virtual_cross_period INTEGER DEFAULT 0'
             )
+
+    @staticmethod
+    def _table_exists_conn(conn, table_name):
+        return bool(conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)
+        ).fetchone())
 
     def _ensure_project_period_code_columns(self, conn):
         table_exists = conn.execute(
@@ -304,6 +325,23 @@ class DatabaseManager:
         if 'cost_category' not in columns:
             conn.execute("ALTER TABLE contract_master ADD COLUMN cost_category TEXT NOT NULL DEFAULT '建安成本'")
         conn.execute("UPDATE contract_master SET cost_category = '建安成本' WHERE cost_category IS NULL OR TRIM(cost_category) = ''")
+
+    def _ensure_contract_cost_amount_columns(self, conn):
+        if self._table_exists_conn(conn, 'contract_master'):
+            columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_master)').fetchall()}
+            if 'contract_amount_non_cost' not in columns:
+                conn.execute('ALTER TABLE contract_master ADD COLUMN contract_amount_non_cost DECIMAL(18,2) DEFAULT 0')
+            conn.execute('UPDATE contract_master SET contract_amount_non_cost = 0 WHERE contract_amount_non_cost IS NULL')
+        if self._table_exists_conn(conn, 'contract_cross_allocation'):
+            columns = {row['name'] for row in conn.execute('PRAGMA table_info(contract_cross_allocation)').fetchall()}
+            if 'allocated_cost_included_amount' not in columns:
+                conn.execute('ALTER TABLE contract_cross_allocation ADD COLUMN allocated_cost_included_amount DECIMAL(18,2) DEFAULT 0')
+                conn.execute('''UPDATE contract_cross_allocation
+                                SET allocated_cost_included_amount = COALESCE(allocated_origin_amount, 0)''')
+            else:
+                conn.execute('''UPDATE contract_cross_allocation
+                                SET allocated_cost_included_amount = COALESCE(allocated_origin_amount, 0)
+                                WHERE allocated_cost_included_amount IS NULL''')
 
     def _ensure_contract_settlement_type_column(self, conn):
         """Migrate legacy settlements once, retaining only the latest final settlement."""
@@ -702,7 +740,7 @@ class DatabaseManager:
 
         Rules:
         - Dynamic amount = final settlement amount when a final settlement exists;
-          otherwise original amount + supplements that affect amount + changes.
+          otherwise cost-included amount + supplements that affect amount + changes.
         - Settlement amount = sum of settlement rows. If the business later defines a
           "latest settlement wins" rule, this is the single place to adjust it.
         - Confirmed output = sum of current confirmed output amounts.
@@ -720,13 +758,16 @@ class DatabaseManager:
         refreshed = 0
         for cid in contract_ids:
             master = self.execute_query(
-                'SELECT contract_amount_origin FROM contract_master WHERE contract_id = ?',
+                '''SELECT contract_amount_origin, contract_amount_non_cost
+                   FROM contract_master WHERE contract_id = ?''',
                 (cid,),
             )
             if not master:
                 continue
 
-            origin_amount = float(master[0]['contract_amount_origin'] or 0)
+            signing_amount = float(master[0]['contract_amount_origin'] or 0)
+            non_cost_amount = float(master[0]['contract_amount_non_cost'] or 0)
+            cost_included_amount = signing_amount - non_cost_amount
             supplement_amount = self._sum_contract_supplements(cid)
             change_amount = self._sum_contract_changes(cid)
             settlement_amount = self._sum_contract_settlements(cid)
@@ -736,7 +777,7 @@ class DatabaseManager:
             dynamic_amount = (
                 final_settlement_amount
                 if final_settlement_amount is not None
-                else origin_amount + supplement_amount + change_amount
+                else cost_included_amount + supplement_amount + change_amount
             )
 
             self.execute_write(
@@ -763,6 +804,8 @@ class DatabaseManager:
             self.refresh_cross_allocation_rollups(
                 cid,
                 {
+                    'contract_amount_origin': signing_amount,
+                    'contract_amount_cost_included': cost_included_amount,
                     'supplement_amount': supplement_amount,
                     'change_amount': change_amount,
                     'settlement_amount': settlement_amount,
@@ -835,6 +878,8 @@ class DatabaseManager:
                 ratio = float(allocation['allocation_ratio'] or 0) / 100
                 updates = []
                 params = []
+                updates.append('allocated_origin_amount = ?')
+                params.append(float(source_amounts.get('contract_amount_origin') or 0) * ratio)
                 for field_key, (allocation_column, source_column) in CROSS_ALLOCATION_FIELDS.items():
                     if modes.get(field_key, 'ratio') == 'ratio':
                         updates.append(f'{allocation_column} = ?')
@@ -847,7 +892,7 @@ class DatabaseManager:
                     )
                 else:
                     dynamic_amount = (
-                        float(allocation['allocated_origin_amount'] or 0)
+                        float(allocation['allocated_cost_included_amount'] or 0)
                         + (float(source_amounts.get('supplement_amount') or 0) * ratio
                            if modes.get('supplement', 'ratio') == 'ratio'
                            else float(allocation['allocated_supplement_amount'] or 0))
@@ -874,6 +919,8 @@ class DatabaseManager:
             '''
             SELECT
                 c.*,
+                (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0))
+                    AS contract_amount_cost_included,
                 COALESCE(p.project_name, '') AS project_name,
                 COALESCE(p.period_name, '') AS period_name,
                 COALESCE(p.project_period_code, '') AS project_period_code,
@@ -933,7 +980,9 @@ class DatabaseManager:
                       COALESCE(p.period_name, '') AS period_name,
                       COALESCE(p.project_name, '') || CASE WHEN COALESCE(p.period_name, '') = '' THEN '' ELSE ' / ' || p.period_name END AS project_period,
                       COALESCE(c.cost_category, '建安成本') AS cost_category,
-                      c.sign_date, c.contract_amount_origin, c.contract_amount_dynamic,
+                      c.sign_date, c.contract_amount_origin,
+                      (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS contract_amount_cost_included,
+                      c.contract_amount_dynamic,
                       CASE c.performance_status WHEN 0 THEN '履行中' WHEN 1 THEN '履约结束'
                         WHEN 2 THEN '违约结束' WHEN 3 THEN '已终止' ELSE '' END AS performance_status,
                       c.created_at, c.updated_at, c.ocr_review_status, c.recognition_risk_summary
@@ -1001,7 +1050,10 @@ class DatabaseManager:
             rows = self.execute_query(
                 f'''SELECT c.contract_id, c.contract_no, c.contract_name, c.project_period_id,
                            p.project_name, p.period_name,
-                           c.contract_amount_origin, c.contract_amount_dynamic,
+                           c.contract_amount_origin,
+                           COALESCE(c.contract_amount_non_cost, 0) AS contract_amount_non_cost,
+                           (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS contract_amount_cost_included,
+                           c.contract_amount_dynamic,
                            COALESCE(c.cost_category, '建安成本') AS cost_category,
                            c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
                            c.performance_status, c.settlement_required, c.settlement_status,
@@ -1030,7 +1082,10 @@ class DatabaseManager:
         non_cross = self.execute_query(
             f'''SELECT c.contract_id, c.contract_no, c.contract_name, c.project_period_id,
                        p.project_name, p.period_name,
-                       c.contract_amount_origin, c.contract_amount_dynamic,
+                       c.contract_amount_origin,
+                       COALESCE(c.contract_amount_non_cost, 0) AS contract_amount_non_cost,
+                       (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS contract_amount_cost_included,
+                       c.contract_amount_dynamic,
                        COALESCE(c.cost_category, '建安成本') AS cost_category,
                        c.settlement_amount, c.output_amount_confirmed, c.paid_amount,
                        c.performance_status, c.settlement_required, c.settlement_status,
@@ -1059,6 +1114,8 @@ class DatabaseManager:
                        a.project_period_id, p.project_name, p.period_name,
                        COALESCE(c.cost_category, '建安成本') AS cost_category,
                        a.allocated_origin_amount AS contract_amount_origin,
+                       (COALESCE(a.allocated_origin_amount, 0) - COALESCE(a.allocated_cost_included_amount, 0)) AS contract_amount_non_cost,
+                       COALESCE(a.allocated_cost_included_amount, 0) AS contract_amount_cost_included,
                        a.allocated_dynamic_amount AS contract_amount_dynamic,
                        a.allocated_settlement_amount AS settlement_amount,
                        a.allocated_confirmed_output_amount AS output_amount_confirmed,
@@ -1210,6 +1267,8 @@ class DatabaseManager:
                 p.project_name,
                 p.period_name,
                 c.contract_amount_origin,
+                COALESCE(c.contract_amount_non_cost, 0) AS contract_amount_non_cost,
+                (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS contract_amount_cost_included,
                 c.contract_amount_dynamic,
                 c.settlement_amount,
                 c.output_amount_confirmed,

@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS contract_master (
     cost_category             TEXT    NOT NULL DEFAULT '建安成本',
     is_cross_period           INTEGER DEFAULT 0,  -- 0=非跨期, 1=跨期
     contract_amount_origin    DECIMAL(18,2),
+    contract_amount_non_cost  DECIMAL(18,2) DEFAULT 0,
     contract_amount_dynamic   DECIMAL(18,2) DEFAULT 0,  -- 自动计算
     settlement_amount         DECIMAL(18,2) DEFAULT 0,  -- 汇总
     output_amount_confirmed   DECIMAL(18,2) DEFAULT 0,  -- 汇总
@@ -140,6 +141,7 @@ CREATE TABLE IF NOT EXISTS contract_cross_allocation (
     project_period_id                INTEGER NOT NULL,
     allocation_ratio                 DECIMAL(5,2) DEFAULT 100.00,
     allocated_origin_amount          DECIMAL(18,2),
+    allocated_cost_included_amount   DECIMAL(18,2) DEFAULT 0,
     allocated_supplement_amount      DECIMAL(18,2) DEFAULT 0,
     allocated_change_amount          DECIMAL(18,2) DEFAULT 0,
     allocated_dynamic_amount         DECIMAL(18,2) DEFAULT 0,

@@ -48,7 +48,7 @@ class DashboardHtmlTest(unittest.TestCase):
         ):
             self.assertIn(text, html)
 
-        self.assertEqual(html.count('class="metric-card"'), 8)
+        self.assertEqual(html.count('class="metric-card"'), 9)
         self.assertEqual(html.count('class="panel"'), 4)
         self.assertIn('核心数据', html)
         self.assertIn('>3份</div>', html)

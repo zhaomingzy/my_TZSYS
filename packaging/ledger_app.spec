@@ -29,11 +29,11 @@ a = Analysis(
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True,
-    name="地产成本综合台账管理系统V1.1", console=False,
+    name="地产成本综合台账管理系统V1.2", console=False,
     icon=str(root / "assets" / "app.ico") if (root / "assets" / "app.ico").is_file() else None,
     version=str(root / "packaging" / "version_info.txt"),
 )
 coll = COLLECT(
     exe, a.binaries, a.datas, strip=False, upx=False,
-    name="地产成本综合台账管理系统V1.1",
+    name="地产成本综合台账管理系统V1.2",
 )

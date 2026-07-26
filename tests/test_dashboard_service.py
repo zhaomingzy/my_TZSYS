@@ -188,6 +188,7 @@ class DashboardServiceTest(unittest.TestCase):
             {row['key']: row['amount'] for row in project_match['amount_comparison']},
             {
                 'contract_amount_origin': 150.0,
+                'contract_amount_cost_included': 150.0,
                 'contract_amount_dynamic': 185.0,
                 'output_amount_confirmed': 40.0,
                 'paid_amount': 30.0,

@@ -202,6 +202,8 @@ def get_cross_master_rows(database):
             p.project_name,
             p.period_name,
             c.contract_amount_origin AS origin_contract_amount,
+            COALESCE(c.contract_amount_non_cost, 0) AS non_cost_contract_amount,
+            (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS cost_included_contract_amount,
             COALESCE(s.supplement_amount, 0) AS supplement_amount,
             COALESCE(ch.change_amount, 0) AS change_amount,
             c.contract_amount_dynamic AS dynamic_contract_amount,
@@ -248,6 +250,7 @@ def get_cross_allocations(database, cross_master_id):
             p.project_period_code,
             a.allocation_ratio,
             a.allocated_origin_amount,
+            a.allocated_cost_included_amount,
             a.allocated_supplement_amount,
             a.allocated_change_amount,
             a.allocated_dynamic_amount,
@@ -268,7 +271,9 @@ def get_cross_allocations(database, cross_master_id):
 def get_cross_master(database, cross_master_id):
     rows = database.execute_query(
         '''
-        SELECT m.*, c.is_cross_period, p.project_name AS owner_project_name
+        SELECT m.*, c.is_cross_period, p.project_name AS owner_project_name,
+               COALESCE(c.contract_amount_non_cost, 0) AS non_cost_contract_amount,
+               (COALESCE(c.contract_amount_origin, 0) - COALESCE(c.contract_amount_non_cost, 0)) AS cost_included_contract_amount
         FROM contract_cross_master m
         JOIN contract_master c ON c.contract_id = m.contract_id
         JOIN project_period p ON p.project_period_id = m.project_period_id
@@ -322,15 +327,19 @@ def save_cross_allocation(
     if int(target_period['is_virtual_cross_period'] or 0) == 1:
         raise ValueError('分摊目标必须选择真实项目分期，不能选择虚拟跨期分期')
 
-    origin_total = float(cross_master['origin_contract_amount'] or 0)
+    cost_included_total = float(cross_master['cost_included_contract_amount'] or 0)
+    signing_total = float(cross_master['origin_contract_amount'] or 0)
     if str(allocated_origin_amount or '').strip().startswith('-'):
-        raise ValueError('原始分摊金额不能为负')
+        raise ValueError('纳入成本分摊金额不能为负')
     if origin_input_mode == 'amount':
-        amount = parse_non_negative_decimal(allocated_origin_amount, '原始分摊金额')
-        ratio = amount / origin_total * 100 if origin_total else 0
+        amount = parse_non_negative_decimal(allocated_origin_amount, '纳入成本分摊金额')
+        if not cost_included_total and amount:
+            raise ValueError('纳入成本金额为 0 时，分期纳入成本分摊金额只能为 0')
+        ratio = amount / cost_included_total * 100 if cost_included_total else 0
     else:
         ratio = parse_non_negative_decimal(allocation_ratio, '分摊比例')
-        amount = origin_total * ratio / 100
+        amount = cost_included_total * ratio / 100
+    signing_amount = signing_total * ratio / 100
 
     duplicate_params = [cross_master_id, project_period_id]
     duplicate_sql = '''
@@ -364,8 +373,8 @@ def save_cross_allocation(
         manual_updates[column] = parser(manual_values[field_key], f'{field_key}分摊金额')
 
     if allocation_id is None:
-        columns = ['cross_master_id', 'project_period_id', 'allocation_ratio', 'allocated_origin_amount', *manual_updates]
-        values = [cross_master_id, project_period_id, ratio, amount, *manual_updates.values()]
+        columns = ['cross_master_id', 'project_period_id', 'allocation_ratio', 'allocated_origin_amount', 'allocated_cost_included_amount', *manual_updates]
+        values = [cross_master_id, project_period_id, ratio, signing_amount, amount, *manual_updates.values()]
         new_id = database.execute_write(
             f'''INSERT INTO contract_cross_allocation ({', '.join(columns)})
                 VALUES ({', '.join('?' for _ in columns)})''',
@@ -377,6 +386,7 @@ def save_cross_allocation(
             'project_period_id = ?',
             'allocation_ratio = ?',
             'allocated_origin_amount = ?',
+            'allocated_cost_included_amount = ?',
             *[f'{column} = ?' for column in manual_updates],
             'updated_at = CURRENT_TIMESTAMP',
         ]
@@ -384,7 +394,7 @@ def save_cross_allocation(
             f'''UPDATE contract_cross_allocation
                 SET {', '.join(assignments)}
                 WHERE allocation_id = ? AND cross_master_id = ?''',
-            (project_period_id, ratio, amount, *manual_updates.values(), allocation_id, cross_master_id),
+            (project_period_id, ratio, signing_amount, amount, *manual_updates.values(), allocation_id, cross_master_id),
         )
     database.refresh_cross_allocation_rollups(cross_master['contract_id'])
     return allocation_id, get_allocation_ratio_total(database, cross_master_id)
@@ -417,7 +427,7 @@ def get_remaining_allocation_defaults(database, cross_master_id):
         '''
         SELECT
             COALESCE(SUM(allocation_ratio), 0) AS ratio_total,
-            COALESCE(SUM(allocated_origin_amount), 0) AS amount_total
+            COALESCE(SUM(allocated_cost_included_amount), 0) AS amount_total
         FROM contract_cross_allocation
         WHERE cross_master_id = ?
         ''',
@@ -425,7 +435,7 @@ def get_remaining_allocation_defaults(database, cross_master_id):
     )
     ratio_total = float(rows[0]['ratio_total'] or 0)
     amount_total = float(rows[0]['amount_total'] or 0)
-    origin_amount = float(master['origin_contract_amount'] or 0)
+    origin_amount = float(master['cost_included_contract_amount'] or 0)
     remaining_ratio = max(0, 100 - ratio_total)
     remaining_amount = max(0, origin_amount - amount_total)
     return {
@@ -445,7 +455,7 @@ MODE_FIELD_LABELS = {
 }
 
 ALLOCATION_FIELD_CONFIG = {
-    'origin': ('原始金额', 'allocated_origin_amount', 'origin_contract_amount'),
+    'origin': ('纳入成本金额', 'allocated_cost_included_amount', 'cost_included_contract_amount'),
     'supplement': ('补充金额', 'allocated_supplement_amount', 'supplement_amount'),
     'change': ('变更金额', 'allocated_change_amount', 'change_amount'),
     'settlement': ('结算金额', 'allocated_settlement_amount', 'settlement_amount'),
@@ -493,7 +503,7 @@ def get_allocation_field_summaries(database, cross_master_id, allocations=None, 
 
 def get_incomplete_allocation_labels(completion):
     return [
-        '原始金额' if key == 'origin' else MODE_FIELD_LABELS[key]
+        '纳入成本金额' if key == 'origin' else MODE_FIELD_LABELS[key]
         for key, complete in completion.items() if not complete
     ]
 
@@ -590,7 +600,7 @@ class AllocationModeDialog:
         }
         frame = ttk.Frame(self.dialog, padding=12)
         frame.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(frame, text='原始合同额固定为手工分摊；其他字段默认按比例分摊。').grid(
+        ttk.Label(frame, text='纳入成本金额固定为手工分摊；其他字段默认按比例分摊。').grid(
             row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 8)
         )
         for index, (key, label) in enumerate(MODE_FIELD_LABELS.items(), start=1):
@@ -632,7 +642,7 @@ class AllocationDialog:
         origin_mode = '按金额' if initial.get('origin_input_mode') == 'amount' else '按比例'
         self.origin_mode_var = tk.StringVar(value=origin_mode)
         self.ratio_var = tk.StringVar(value=str(initial.get('allocation_ratio', 100)))
-        self.amount_var = tk.StringVar(value=str(initial.get('allocated_origin_amount', 0)))
+        self.amount_var = tk.StringVar(value=str(initial.get('allocated_cost_included_amount', initial.get('allocated_origin_amount', 0))))
         self.manual_vars = {}
 
         frame = ttk.Frame(self.dialog, padding=12)
@@ -652,7 +662,7 @@ class AllocationDialog:
         self.ratio_entry = ttk.Entry(frame, textvariable=self.ratio_var)
         self.ratio_entry.grid(row=1, column=1, sticky=tk.EW, pady=6)
 
-        ttk.Label(frame, text='原始分摊金额').grid(row=2, column=0, sticky=tk.W, pady=6)
+        ttk.Label(frame, text='纳入成本分摊金额').grid(row=2, column=0, sticky=tk.W, pady=6)
         self.amount_entry = ttk.Entry(frame, textvariable=self.amount_var)
         self.amount_entry.grid(row=2, column=1, sticky=tk.EW, pady=6)
         ttk.Label(frame, text='原始输入方式').grid(row=3, column=0, sticky=tk.W, pady=6)
@@ -709,6 +719,7 @@ class AllocationDialog:
             'project_period_id': self.period_options[index]['id'],
             'allocation_ratio': self.ratio_var.get(),
             'allocated_origin_amount': self.amount_var.get(),
+            'allocated_cost_included_amount': self.amount_var.get(),
             'origin_input_mode': 'amount' if self.origin_mode_var.get() == '按金额' else 'ratio',
             'manual_values': {key: variable.get() for key, variable in self.manual_vars.items()},
         }
@@ -724,7 +735,7 @@ class AllocationDialog:
                 self.amount_var.set(f'{self.origin_amount * ratio / 100:.2f}')
                 self.origin_mode_var.set('按比例')
             else:
-                amount = parse_non_negative_decimal(self.amount_var.get(), '原始分摊金额')
+                amount = parse_non_negative_decimal(self.amount_var.get(), '纳入成本分摊金额')
                 ratio = amount / self.origin_amount * 100 if self.origin_amount else 0
                 self.ratio_var.set(f'{ratio:.4f}')
                 self.origin_mode_var.set('按金额')
@@ -773,7 +784,7 @@ class IncompleteFieldsAllocationDialog:
         frame.pack(fill=tk.BOTH, expand=True)
         title = '编辑分摊' if self.manage_all else '未完成字段分摊'
         description = (
-            '原始金额用于维护分摊项目分期；业务字段可在此设置手工或按原始比例自动分摊。'
+            '纳入成本金额用于维护分摊项目分期；业务字段可按纳入成本比例自动分摊。'
             if self.manage_all else '仅显示尚未完成的手工分摊字段；请在已固化的项目分期范围内补录金额。'
         )
         ttk.Label(frame, text=title, font=('Microsoft YaHei', 12, 'bold')).pack(anchor=tk.W)
@@ -800,7 +811,7 @@ class IncompleteFieldsAllocationDialog:
         ttk.Label(mode_bar, text='分摊模式').pack(side=tk.RIGHT, padx=(0, 5))
         self.mode_var = tk.StringVar()
         self.mode_combo = ttk.Combobox(
-            mode_bar, textvariable=self.mode_var, values=('手工分摊', '按原始比例自动分摊'),
+            mode_bar, textvariable=self.mode_var, values=('手工分摊', '按纳入成本比例自动分摊'),
             state='readonly', width=20,
         )
         self.mode_combo.pack(side=tk.RIGHT)
@@ -839,7 +850,7 @@ class IncompleteFieldsAllocationDialog:
             if summary['key'] not in self.field_keys:
                 continue
             mode_text = '基础分摊' if summary['key'] == 'origin' else (
-                '手工分摊' if summary['mode'] == 'manual' else '按原始比例自动分摊'
+                '手工分摊' if summary['mode'] == 'manual' else '按纳入成本比例自动分摊'
             )
             self.field_tree.insert(
                 '', tk.END, iid=summary['key'],
@@ -890,9 +901,9 @@ class IncompleteFieldsAllocationDialog:
         if is_origin:
             self.mode_var.set('基础分摊')
             self.mode_combo.configure(state='disabled')
-            headers = ('目标项目分期', '分摊比例(%)', '原始分摊金额')
+            headers = ('目标项目分期', '分摊比例(%)', '纳入成本分摊金额')
         else:
-            self.mode_var.set('手工分摊' if is_manual else '按原始比例自动分摊')
+            self.mode_var.set('手工分摊' if is_manual else '按纳入成本比例自动分摊')
             self.mode_combo.configure(state='readonly' if self.manage_all else 'disabled')
             headers = ('目标项目分期', f'{summary["label"]}分摊金额')
         for column, header in enumerate(headers):
@@ -901,7 +912,7 @@ class IncompleteFieldsAllocationDialog:
             ttk.Label(self.detail_body, text=self._row_label(row)).grid(row=index, column=0, sticky=tk.W, padx=4, pady=3)
             if is_origin:
                 ratio_var = tk.StringVar(value=f'{float(row["allocation_ratio"] or 0):.4f}')
-                amount_var = tk.StringVar(value=f'{float(row["allocated_origin_amount"] or 0):.2f}')
+                amount_var = tk.StringVar(value=f'{float(row["allocated_cost_included_amount"] or 0):.2f}')
                 self.detail_vars[(index - 1, 'ratio')] = ratio_var
                 self.detail_vars[(index - 1, 'amount')] = amount_var
                 ratio_entry = ttk.Entry(self.detail_body, textvariable=ratio_var, width=18)
@@ -946,13 +957,15 @@ class IncompleteFieldsAllocationDialog:
             if changed == 'ratio':
                 ratio = parse_non_negative_decimal(self.detail_vars[(row_index, 'ratio')].get(), '分摊比例')
                 row['allocation_ratio'] = ratio
+                row['allocated_cost_included_amount'] = self.master['cost_included_contract_amount'] * ratio / 100
                 row['allocated_origin_amount'] = self.master['origin_contract_amount'] * ratio / 100
                 row['origin_input_mode'] = 'ratio'
-                self.detail_vars[(row_index, 'amount')].set(f'{row["allocated_origin_amount"]:.2f}')
+                self.detail_vars[(row_index, 'amount')].set(f'{row["allocated_cost_included_amount"]:.2f}')
             else:
-                amount = parse_non_negative_decimal(self.detail_vars[(row_index, 'amount')].get(), '原始分摊金额')
-                row['allocated_origin_amount'] = amount
-                row['allocation_ratio'] = amount / self.master['origin_contract_amount'] * 100 if self.master['origin_contract_amount'] else 0
+                amount = parse_non_negative_decimal(self.detail_vars[(row_index, 'amount')].get(), '纳入成本分摊金额')
+                row['allocated_cost_included_amount'] = amount
+                row['allocation_ratio'] = amount / self.master['cost_included_contract_amount'] * 100 if self.master['cost_included_contract_amount'] else 0
+                row['allocated_origin_amount'] = self.master['origin_contract_amount'] * row['allocation_ratio'] / 100
                 row['origin_input_mode'] = 'amount'
                 self.detail_vars[(row_index, 'ratio')].set(f'{row["allocation_ratio"]:.4f}')
             if refresh_ui:
@@ -1006,9 +1019,10 @@ class IncompleteFieldsAllocationDialog:
             initial={
                 'allocation_ratio': f'{max(0, 100 - sum(float(row["allocation_ratio"] or 0) for row in self.rows)):.4f}',
                 'allocated_origin_amount': f'{max(0, origin_summary["remaining"]):.2f}',
+                'allocated_cost_included_amount': f'{max(0, origin_summary["remaining"]):.2f}',
                 'origin_input_mode': 'amount',
             },
-            origin_amount=self.master['origin_contract_amount'], modes=self.modes,
+            origin_amount=self.master['cost_included_contract_amount'], modes=self.modes,
         )
         if not dialog.result:
             return
@@ -1019,7 +1033,8 @@ class IncompleteFieldsAllocationDialog:
             'project_period_id': option['id'],
             'project_period_label': option['label'],
             'allocation_ratio': parse_non_negative_decimal(value['allocation_ratio'], '分摊比例'),
-            'allocated_origin_amount': parse_non_negative_decimal(value['allocated_origin_amount'], '原始分摊金额'),
+            'allocated_origin_amount': 0,
+            'allocated_cost_included_amount': parse_non_negative_decimal(value['allocated_origin_amount'], '纳入成本分摊金额'),
             'origin_input_mode': value['origin_input_mode'],
         }
         for _, column, _ in ALLOCATION_FIELD_CONFIG.values():
@@ -1063,7 +1078,7 @@ class IncompleteFieldsAllocationDialog:
                 }
                 save_cross_allocation(
                     self.database, self.cross_master_id, row['project_period_id'],
-                    row['allocation_ratio'], row['allocated_origin_amount'],
+                    row['allocation_ratio'], row['allocated_cost_included_amount'],
                     allocation_id=row.get('allocation_id'),
                     origin_input_mode=row.get('origin_input_mode', 'amount'),
                     manual_values=manual_values,
@@ -1126,7 +1141,7 @@ class ContractCrossView:
             '合同名称',
             '合同主属项目 / 虚拟分期',
             '分摊范围',
-            '原始合同金额',
+            '签约金额',
             '补充金额',
             '变更金额',
             '动态合同金额',
@@ -1192,7 +1207,7 @@ class ContractCrossView:
             '明细ID',
             '项目分期',
             '分摊比例',
-            '原始分摊金额',
+            '纳入成本分摊金额',
             '补充分摊',
             '变更签证分摊',
             '动态金额分摊',
@@ -1330,7 +1345,7 @@ class ContractCrossView:
         }
         for row in rows:
             total_ratio += float(row['allocation_ratio'] or 0)
-            total_amount += float(row['allocated_origin_amount'] or 0)
+            total_amount += float(row['allocated_cost_included_amount'] or 0)
             for column in allocation_totals:
                 allocation_totals[column] += float(row[column] or 0)
             project_period = row['project_name']
@@ -1348,7 +1363,7 @@ class ContractCrossView:
                     row['allocation_id'],
                     project_period,
                     format_ratio(row['allocation_ratio']),
-                    format_money(row['allocated_origin_amount']),
+                    format_money(row['allocated_cost_included_amount']),
                     format_money(row['allocated_supplement_amount']),
                     format_money(row['allocated_change_amount']),
                     format_money(row['allocated_dynamic_amount']),
@@ -1386,10 +1401,10 @@ class ContractCrossView:
         if incomplete:
             warning += '  ⚠ ' + get_allocation_warning_text(incomplete)
         master = get_cross_master(db, cross_master_id)
-        origin_amount = float(master['origin_contract_amount'] or 0) if master else 0
+        origin_amount = float(master['cost_included_contract_amount'] or 0) if master else 0
         self.status_text.set(
             f'当前分摊明细 {len(rows)} 条，比例合计 {total_ratio:.2f}%，'
-            f'原始合同金额 {origin_amount:,.2f}，原始分摊合计 {total_amount:,.2f}，'
+            f'纳入成本金额 {origin_amount:,.2f}，纳入成本分摊合计 {total_amount:,.2f}，'
             f'剩余 {origin_amount - total_amount:,.2f}{warning}'
         )
 
@@ -1408,7 +1423,7 @@ class ContractCrossView:
             '新增分摊明细',
             db.get_project_period_options(include_inactive=True),
             initial=get_remaining_allocation_defaults(db, self.current_cross_master_id),
-            origin_amount=master['origin_contract_amount'],
+            origin_amount=master['cost_included_contract_amount'],
             modes=db.get_cross_allocation_modes(self.current_cross_master_id),
         )
         if not dialog.result:

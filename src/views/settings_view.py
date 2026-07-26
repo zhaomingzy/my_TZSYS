@@ -20,6 +20,8 @@ from src.services.credential_store import CredentialStoreError, delete_api_key, 
 from src.services.contract_numbering import COST_CATEGORIES, compose_number, renumber_system_contracts, system_contract_count, validate_number_settings
 from src.views.ui_theme import TickCheckbutton
 
+APP_VERSION = 'V1.1'
+
 
 SETTINGS_SEARCH_ENTRIES = (
     {'kind': 'settings', 'category': '系统设置', 'target_id': 'recognition',
@@ -175,19 +177,15 @@ class SettingsView:
         self.search_anchors['system'] = system
         system.grid(row=4, column=0, sticky='ew', pady=(0, 10)); system.columnconfigure(1, weight=1)
         for row, (label, value) in enumerate((
-            ('数据库:', DB_PATH), ('本机配置:', SETTINGS_PATH), ('运行环境:', f'Python {platform.python_version()} / {platform.system()} {platform.release()}'),
+            ('系统版本:', APP_VERSION), ('数据库:', DB_PATH), ('本机配置:', SETTINGS_PATH),
+            ('运行环境:', f'Python {platform.python_version()} / {platform.system()} {platform.release()}'),
         )):
             ttk.Label(system, text=label).grid(row=row, column=0, sticky='ne', padx=(0, 8), pady=3)
             ttk.Label(system, text=value, wraplength=680).grid(row=row, column=1, sticky='w', pady=3)
-        system_actions = ttk.Frame(system); system_actions.grid(row=3, column=1, sticky='w', pady=(8, 0))
+        system_actions = ttk.Frame(system); system_actions.grid(row=4, column=1, sticky='w', pady=(8, 0))
         ttk.Button(system_actions, text='检查数据库完整性', command=self.on_integrity_check).pack(side=tk.LEFT)
         ttk.Button(system_actions, text='复制脱敏诊断摘要', command=self.on_copy_diagnostics).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Label(system, text='备份包含数据库和受管附件，不包含 AI 凭据；恢复不会覆盖 Windows 凭据库。', foreground='#6C6C70').grid(row=4, column=0, columnspan=2, sticky='w', pady=(8, 0))
-
-        footer = ttk.Frame(main)
-        footer.grid(row=5, column=0, sticky='e')
-        ttk.Button(footer, text='恢复默认设置', command=self.on_reset, style='Secondary.TButton').pack(side=tk.RIGHT)
-        ttk.Button(footer, text='保存设置', command=self.on_save, style='Primary.TButton').pack(side=tk.RIGHT, padx=(0, 8))
+        ttk.Label(system, text='备份包含数据库和受管附件，不包含 AI 凭据；恢复不会覆盖 Windows 凭据库。', foreground='#6C6C70').grid(row=5, column=0, columnspan=2, sticky='w', pady=(8, 0))
 
     def locate_search_entry(self, entry, _query=''):
         """Return the registered frame so the parent viewport can scroll to it."""
@@ -377,7 +375,7 @@ class SettingsView:
 
     def on_copy_diagnostics(self):
         summary = '\n'.join((
-            '地产成本综合台账管理系统V1.1 诊断摘要', f'Python: {platform.python_version()}',
+            f'地产成本综合台账管理系统{APP_VERSION} 诊断摘要', f'Python: {platform.python_version()}',
             f'系统: {platform.system()} {platform.release()}', f'数据库: {DB_PATH}',
             f'附件目录: {DEFAULT_UPLOAD_DIR}', f'AI服务商: {self.selected_provider()}',
             f'AI凭据: {masked_api_key(self.build_ai_settings().get("api_key"))}',

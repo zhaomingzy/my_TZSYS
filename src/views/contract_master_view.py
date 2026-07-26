@@ -73,18 +73,20 @@ RECOGNIZED_FIELD_TO_LABEL = {
     'sign_date': '签约日期',
     'start_date': '履约开始',
     'end_date': '履约结束',
-    'contract_amount_origin': '原始金额',
+    'contract_amount_origin': '签约金额',
     'payment_method_desc': '付款方式',
 }
 
-NUMERIC_LIST_COLUMNS = {'contract_id', 'contract_amount_origin', 'contract_amount_dynamic'}
+NUMERIC_LIST_COLUMNS = {'contract_id', 'contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_dynamic'}
 BATCH_MISSING_CONTRACT_NO = '识别失败，需手工填报'
 
 AMOUNT_FIELD_TOOLTIPS = {
-    'contract_amount_origin': '合同原始金额：合同主档新建或修改时录入的原始合同金额，不包含后续补充合同和变更签证。',
+    'contract_amount_origin': '签约金额：合同主档新建或修改时录入的合同签约金额，不包含后续补充合同和变更签证。',
+    'contract_amount_cost_included': '纳入成本金额：签约金额减去不纳入成本金额，由系统实时计算，不可直接编辑。',
+    'contract_amount_non_cost': '不纳入成本金额：合同签约金额中不计入成本的部分，由人工录入，范围不得小于 0 或大于签约金额。',
     'supplement_amount': '补充金额：该合同下所有标记为“影响原合同金额”的补充合同金额合计。',
     'change_amount': '累计变更金额：该合同下全部变更签证的增减金额合计；正数表示增加，负数表示减少。',
-    'contract_amount_dynamic': '动态金额：存在“最终结算”记录时，取该最终结算金额；未存在最终结算时，等于原始金额 + 补充金额 + 累计变更金额。最终结算金额为 0 时，动态金额也为 0。该金额由系统自动汇总，不可在合同主档直接编辑。',
+    'contract_amount_dynamic': '动态金额：存在“最终结算”记录时，取该最终结算金额；未存在最终结算时，等于纳入成本金额 + 补充金额 + 累计变更金额。最终结算金额为 0 时，动态金额也为 0。该金额由系统自动汇总，不可在合同主档直接编辑。',
     'settlement_amount': '合同结算金额：该合同下全部结算台账记录的结算金额合计。',
     'output_amount_confirmed': '累计确认产值：该合同下全部产值付款台账记录的“本条确认产值金额”合计。',
     'paid_amount': '累计实付款金额：该合同下全部产值付款台账记录的“本条实付款金额”合计。',
@@ -370,15 +372,15 @@ def parse_contract_amount_origin(amount_text):
     try:
         amount = float((amount_text or '').strip() or 0)
     except ValueError as exc:
-        raise ValueError('原始金额必须是数字') from exc
+        raise ValueError('签约金额必须是数字') from exc
     if amount < 0:
-        raise ValueError('原始金额不能为负数')
+        raise ValueError('签约金额不能为负数')
     return amount
 
 
 def validate_required_contract_amount_origin(amount_text):
     if not (amount_text or '').strip():
-        raise ValueError('原始金额不能为空')
+        raise ValueError('签约金额不能为空')
     return parse_contract_amount_origin(amount_text)
 
 
@@ -488,7 +490,8 @@ RECOGNITION_RISK_FIELD_PREFIXES = {
     '甲方/发包人': '甲方单位',
     '乙方/承包人': '乙方单位',
     '签约日期': '签约日期',
-    '原始合同金额': '原始金额',
+    '签约金额': '签约金额',
+    '原始合同金额': '签约金额',
 }
 
 
@@ -783,10 +786,10 @@ class ContractEntryDialog:
         definitions = [
             ('合同编号', 0, 0), ('合同名称', 0, 1), ('甲方单位', 1, 0), ('乙方单位', 1, 1),
             ('签约日期', 2, 0), ('履约开始', 2, 1), ('履约结束', 2, 2),
-            ('原始金额', 3, 0), ('项目分期', 3, 1), ('是否跨期', 3, 2),
+            ('签约金额', 3, 0), ('项目分期', 3, 1), ('是否跨期', 3, 2),
             ('履约状态', 4, 0), ('是否需结算', 4, 1), ('结算状态', 4, 2),
         ]
-        required_labels = {'合同编号', '合同名称', '签约日期', '原始金额', '项目分期', '是否需结算'}
+        required_labels = {'合同编号', '合同名称', '签约日期', '签约金额', '项目分期', '是否需结算'}
         for label, row, col in definitions:
             label_frame = ttk.Frame(form)
             label_frame.grid(row=row, column=col * 2, sticky=tk.E, padx=4, pady=4)
@@ -831,12 +834,24 @@ class ContractEntryDialog:
         self.period_combo.grid(row=3, column=3, sticky=tk.EW, padx=4, pady=4)
         self.load_periods()
 
-        ttk.Label(form, text='成本科目归属:').grid(row=5, column=0, sticky=tk.E, padx=4, pady=4)
+        ttk.Label(form, text='不纳入成本金额:').grid(row=5, column=0, sticky=tk.E, padx=4, pady=4)
+        self.non_cost_amount_var = tk.StringVar(value='0')
+        self.non_cost_amount_entry = ttk.Entry(form, textvariable=self.non_cost_amount_var, style=CONTRACT_MANUAL_ENTRY_STYLE)
+        self.non_cost_amount_entry.grid(row=5, column=1, sticky=tk.EW, padx=4, pady=4)
+        ttk.Label(form, text='纳入成本金额:').grid(row=5, column=2, sticky=tk.E, padx=4, pady=4)
+        self.cost_included_amount_var = tk.StringVar(value='0.00')
+        self.cost_included_amount_entry = ttk.Entry(form, textvariable=self.cost_included_amount_var, state='readonly', style=CONTRACT_SYSTEM_ENTRY_STYLE)
+        self.cost_included_amount_entry.grid(row=5, column=3, sticky=tk.EW, padx=4, pady=4)
+
+        ttk.Label(form, text='成本科目归属:').grid(row=6, column=0, sticky=tk.E, padx=4, pady=4)
         self.cost_category_combo = ttk.Combobox(
             form, values=COST_CATEGORIES, width=20, state='readonly', style=CONTRACT_MANUAL_COMBO_STYLE,
         )
-        self.cost_category_combo.grid(row=5, column=1, sticky=tk.EW, padx=4, pady=4)
+        self.cost_category_combo.grid(row=6, column=1, sticky=tk.EW, padx=4, pady=4)
         self.cost_category_combo.set('建安成本')
+        self.fields['签约金额'].bind('<KeyRelease>', self.update_cost_included_amount, add='+')
+        self.non_cost_amount_entry.bind('<KeyRelease>', self.update_cost_included_amount, add='+')
+        self.non_cost_amount_entry.bind('<FocusOut>', self.update_cost_included_amount, add='+')
         self.period_combo.bind('<<ComboboxSelected>>', self.update_contract_number_preview, add='+')
         self.cost_category_combo.bind('<<ComboboxSelected>>', self.update_contract_number_preview, add='+')
 
@@ -874,9 +889,9 @@ class ContractEntryDialog:
         self.settlement_combo.set('未结算')
         self.settlement_combo.grid(row=4, column=5, sticky=tk.EW, padx=4, pady=4)
 
-        ttk.Label(form, text='付款方式:').grid(row=6, column=0, sticky=tk.NE, padx=4, pady=4)
+        ttk.Label(form, text='付款方式:').grid(row=7, column=0, sticky=tk.NE, padx=4, pady=4)
         payment_frame = ttk.Frame(form)
-        payment_frame.grid(row=6, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
+        payment_frame.grid(row=7, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
         payment_scrollbar = ttk.Scrollbar(payment_frame, orient=tk.VERTICAL)
         payment_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         payment_text = tk.Text(
@@ -947,7 +962,32 @@ class ContractEntryDialog:
         if not self.system_number_mode:
             return
         period_id = parse_project_period_id(self.period_combo.get())
-        period = db.get_project_period(period_id) if period_id else None
+        period = None
+        if self.cross_var.get() == '是' and self.cross_project_combo.get().strip():
+            project_name = self.cross_project_combo.get().strip()
+            periods = db.get_project_periods(
+                include_inactive=True, include_virtual=True, project_name=project_name,
+            )
+            period = next(
+                (item for item in periods if item['is_virtual_cross_period']),
+                None,
+            )
+            if period is None:
+                source_period = next(
+                    (item for item in periods if not item['is_virtual_cross_period']),
+                    None,
+                )
+                if source_period:
+                    period = {key: source_period[key] for key in source_period.keys()}
+                    period['period_code'] = 'KQ'
+        if period is None and not period_id and self.contract_id:
+            existing = db.execute_query(
+                'SELECT project_period_id FROM contract_master WHERE contract_id = ?',
+                (self.contract_id,),
+            )
+            period_id = existing[0]['project_period_id'] if existing else None
+        if period is None:
+            period = db.get_project_period(period_id) if period_id else None
         value = ''
         if period:
             try:
@@ -959,12 +999,14 @@ class ContractEntryDialog:
                 value = (
                     compose_number(prefix, registration['sequence_no'], self.number_settings.get('contract_number_use_sequence', True))
                     if registration else
-                    preview_contract_number(
+                    (getattr(self, 'original_contract_no', '') or preview_contract_number(
                         db.connect(), period, self.cost_category_combo.get() or '建安成本', self.number_settings,
-                    )
+                    ))
                 )
             except ValueError:
-                value = ''
+                value = getattr(self, 'original_contract_no', '')
+        elif self.contract_id:
+            value = getattr(self, 'original_contract_no', '')
         self.fields['合同编号'].configure(state='normal')
         self.set_field_value('合同编号', value)
         self.fields['合同编号'].configure(state='readonly')
@@ -975,7 +1017,7 @@ class ContractEntryDialog:
         elif self.settlement_combo.get() == '无需结算':
             self.settlement_combo.set('未结算')
 
-    def load_periods(self, selected_id=None):
+    def load_periods(self, selected_id=None, select_first=True):
         options = db.get_project_period_options(include_inactive=True)
         self.period_combo['values'] = [option['label'] for option in options]
         if selected_id is not None:
@@ -983,7 +1025,7 @@ class ContractEntryDialog:
                 if option['id'] == selected_id:
                     self.period_combo.set(option['label'])
                     return
-        if options and not self.period_combo.get():
+        if select_first and options and not self.period_combo.get():
             self.period_combo.set(options[0]['label'])
 
     def on_cross_changed(self):
@@ -993,13 +1035,15 @@ class ContractEntryDialog:
                 period = db.get_project_period(current_id) if current_id else None
                 if period:
                     self.cross_project_combo.set(period['project_name'])
-            self.cross_project_label.grid(row=5, column=0, sticky=tk.E, padx=4, pady=4)
-            self.cross_project_combo.grid(row=5, column=1, columnspan=3, sticky=tk.EW, padx=4, pady=4)
+            self.cross_project_label.grid(row=6, column=2, sticky=tk.E, padx=4, pady=4)
+            self.cross_project_combo.grid(row=6, column=3, columnspan=3, sticky=tk.EW, padx=4, pady=4)
             self.on_cross_project_selected()
             return
         self.cross_project_label.grid_remove()
         self.cross_project_combo.grid_remove()
-        self.load_periods()
+        self.period_combo.set('')
+        self.load_periods(select_first=False)
+        self.update_contract_number_preview()
 
     def on_cross_project_selected(self, _event=None):
         project_name = self.cross_project_combo.get().strip()
@@ -1007,6 +1051,7 @@ class ContractEntryDialog:
             return
         self.period_combo['values'] = (f'{project_name} / 跨期',)
         self.period_combo.set(f'{project_name} / 跨期')
+        self.update_contract_number_preview()
 
     def load_existing_contract(self):
         rows = db.execute_query('SELECT * FROM contract_master WHERE contract_id = ?', (self.contract_id,))
@@ -1024,7 +1069,7 @@ class ContractEntryDialog:
             '签约日期': row['sign_date'],
             '履约开始': row['start_date'],
             '履约结束': row['end_date'],
-            '原始金额': row['contract_amount_origin'],
+            '签约金额': row['contract_amount_origin'],
             '付款方式': row['payment_method_desc'],
         }
         for label, value in field_values.items():
@@ -1034,6 +1079,8 @@ class ContractEntryDialog:
         self.settlement_required_combo.set({1: '是', 0: '否'}.get(row['settlement_required'], ''))
         self.settlement_combo.set(SETTLEMENT_STATUS_LABELS.get(row['settlement_status'], '未结算'))
         self.cost_category_combo.set(row['cost_category'] or '建安成本')
+        self.non_cost_amount_var.set(str(row['contract_amount_non_cost'] or 0))
+        self.update_cost_included_amount()
         if row['is_cross_period']:
             period = db.get_project_period(row['project_period_id'])
             if period:
@@ -1167,6 +1214,15 @@ class ContractEntryDialog:
         widget.delete(0, tk.END)
         widget.insert(0, value)
 
+    def update_cost_included_amount(self, _event=None):
+        try:
+            signing_amount = parse_contract_amount_origin(self.fields['签约金额'].get())
+            non_cost_amount = parse_contract_amount_origin(self.non_cost_amount_var.get())
+            included_amount = signing_amount - non_cost_amount
+            self.cost_included_amount_var.set(f'{included_amount:.2f}' if included_amount >= 0 else '')
+        except ValueError:
+            self.cost_included_amount_var.set('')
+
     def prompt_attachment_choice(self):
         if not self.file_path:
             self.save_attachment_choice = False
@@ -1290,11 +1346,15 @@ class ContractEntryDialog:
             if not sign_date:
                 flash_required_fields([self.fields['签约日期']])
                 return
-            if not self.fields['原始金额'].get().strip():
-                flash_required_fields([self.fields['原始金额']])
+            if not self.fields['签约金额'].get().strip():
+                flash_required_fields([self.fields['签约金额']])
                 return
             sign_date = validate_required_sign_date(sign_date)
-            origin_amount = validate_required_contract_amount_origin(self.fields['原始金额'].get())
+            origin_amount = validate_required_contract_amount_origin(self.fields['签约金额'].get())
+            non_cost_amount = parse_contract_amount_origin(self.non_cost_amount_var.get())
+            if non_cost_amount > origin_amount:
+                flash_required_fields([self.non_cost_amount_entry])
+                raise ValueError('不纳入成本金额不得大于签约金额')
             settlement_status = (
                 SETTLEMENT_STATUS['无需结算']
                 if self.settlement_required_combo.get() == '否'
@@ -1309,6 +1369,7 @@ class ContractEntryDialog:
                 self.get_field_value('履约开始'),
                 self.get_field_value('履约结束'),
                 origin_amount,
+                non_cost_amount,
                 1 if self.cross_var.get() == '是' else 0,
                 PERFORMANCE_STATUS[self.performance_combo.get()],
                 1 if self.settlement_required_combo.get() == '是' else 0,
@@ -1316,7 +1377,7 @@ class ContractEntryDialog:
                 self.get_field_value('付款方式'),
                 period_id,
             )
-            params = params[:8] + (self.cost_category_combo.get() or '建安成本',) + params[8:]
+            params = params[:9] + (self.cost_category_combo.get() or '建安成本',) + params[9:]
             if self.contract_id:
                 registration = number_registration(db.connect(), 'contract', self.contract_id)
                 if self.system_number_mode and not registration:
@@ -1415,7 +1476,7 @@ class ContractEntryDialog:
                 db.execute_write(
                     '''UPDATE contract_master
                        SET contract_no=?, contract_name=?, contract_party_a=?, contract_party_b=?,
-                           sign_date=?, start_date=?, end_date=?, contract_amount_origin=?, cost_category=?,
+                           sign_date=?, start_date=?, end_date=?, contract_amount_origin=?, contract_amount_non_cost=?, cost_category=?,
                            is_cross_period=?, performance_status=?, settlement_required=?, settlement_status=?,
                            payment_method_desc=?, project_period_id=?,
                            ocr_review_status=COALESCE(?, ocr_review_status), updated_at=CURRENT_TIMESTAMP
@@ -1442,9 +1503,9 @@ class ContractEntryDialog:
                         cursor = conn.execute(
                             '''INSERT INTO contract_master
                                (contract_no, contract_name, contract_party_a, contract_party_b, sign_date,
-                                start_date, end_date, contract_amount_origin, cost_category, is_cross_period,
+                                start_date, end_date, contract_amount_origin, contract_amount_non_cost, cost_category, is_cross_period,
                                 performance_status, settlement_required, settlement_status, payment_method_desc, project_period_id)
-                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', params,
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', params,
                         )
                         contract_id = cursor.lastrowid
                         bind_number(conn, registry_id, contract_id)
@@ -1456,9 +1517,9 @@ class ContractEntryDialog:
                     contract_id = db.execute_write(
                         '''INSERT INTO contract_master
                        (contract_no, contract_name, contract_party_a, contract_party_b, sign_date,
-                        start_date, end_date, contract_amount_origin, cost_category, is_cross_period,
+                        start_date, end_date, contract_amount_origin, contract_amount_non_cost, cost_category, is_cross_period,
                         performance_status, settlement_required, settlement_status, payment_method_desc, project_period_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                         params,
                     )
 
@@ -1611,7 +1672,8 @@ class ContractMasterView:
                 ExportColumn('contract_no', '合同编号'), ExportColumn('contract_name', '合同名称'),
                 ExportColumn('contract_party_b', '乙方单位'), ExportColumn('project_name', '项目名称'),
                 ExportColumn('period_name', '分期名称'), ExportColumn('sign_date', '签约日期', 'date'),
-                ExportColumn('contract_amount_origin', '原始金额', 'number'),
+                ExportColumn('contract_amount_origin', '签约金额', 'number'),
+                ExportColumn('contract_amount_cost_included', '纳入成本金额', 'number'),
                 ExportColumn('contract_amount_dynamic', '动态金额', 'number'),
                 ExportColumn('performance_status', '履约状态'), ExportColumn('created_at', '创建时间'),
                 ExportColumn('updated_at', '更新时间'),
@@ -1623,13 +1685,13 @@ class ContractMasterView:
         list_frame.pack(fill=tk.BOTH, expand=True)
         self.contract_columns = (
             'contract_id', 'contract_no', 'contract_name', 'contract_party_b', 'project_period',
-            'cost_category', 'sign_date', 'contract_amount_origin', 'contract_amount_dynamic',
+            'cost_category', 'sign_date', 'contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_dynamic',
             'performance_status', 'created_at', 'updated_at', 'review_marker',
         )
         self.columns = ('selected',) + self.contract_columns
         self.headers = (
-            '选择', 'ID', '合同编号', '合同名称', '乙方单位', '项目分期', '成本科目归属', '签约日期', '原始金额(万元)',
-            '动态金额(万元)', '履约状态', '创建时间', '更新时间', '提示',
+            '选择', 'ID', '合同编号', '合同名称', '乙方单位', '项目分期', '成本科目归属', '签约日期', '签约金额(万元)',
+            '纳入成本金额(万元)', '动态金额(万元)', '履约状态', '创建时间', '更新时间', '提示',
         )
         self.tree = ttk.Treeview(list_frame, columns=self.columns, show='headings', height=12, style='Contract.Treeview')
         for col, header in zip(self.columns, self.headers):
@@ -1676,7 +1738,8 @@ class ContractMasterView:
                 ('是否需结算', 'settlement_required_label'), ('结算状态', 'settlement_status_label'),
             ]),
             ('金额汇总', [
-                ('原始金额', 'contract_amount_origin'), ('补充金额', 'supplement_amount'), ('累计变更金额', 'change_amount'),
+                ('签约金额', 'contract_amount_origin'), ('不纳入成本金额', 'contract_amount_non_cost'),
+                ('纳入成本金额', 'contract_amount_cost_included'), ('补充金额', 'supplement_amount'), ('累计变更金额', 'change_amount'),
                 ('动态金额', 'contract_amount_dynamic'), ('合同结算金额', 'settlement_amount'),
                 ('累计确认产值', 'output_amount_confirmed'), ('累计实付款金额', 'paid_amount'),
             ]),
@@ -1685,7 +1748,7 @@ class ContractMasterView:
             ]),
         ]
         amount_keys = {
-            'contract_amount_origin', 'supplement_amount', 'change_amount', 'contract_amount_dynamic',
+            'contract_amount_origin', 'contract_amount_non_cost', 'contract_amount_cost_included', 'supplement_amount', 'change_amount', 'contract_amount_dynamic',
             'settlement_amount', 'output_amount_confirmed', 'paid_amount',
         }
         row_offset = 0
@@ -1831,6 +1894,7 @@ class ContractMasterView:
             checked = '☑' if row['contract_id'] in self.checked_contract_ids else '☐'
             list_row = dict(row)
             list_row['contract_amount_origin'] = format_amount_wan(row['contract_amount_origin'])
+            list_row['contract_amount_cost_included'] = format_amount_wan(row['contract_amount_cost_included'])
             list_row['contract_amount_dynamic'] = format_amount_wan(row['contract_amount_dynamic'])
             list_row['review_marker'] = '!' if (
                 row['ocr_review_status'] == 0 and row['recognition_risk_summary']
@@ -2108,7 +2172,8 @@ class ContractMasterView:
             {'key': 'contract_name', 'label': '合同名称', 'required': True},
             {'key': 'contract_party_a', 'label': '甲方单位'}, {'key': 'contract_party_b', 'label': '乙方单位'},
             {'key': 'sign_date', 'label': '签约日期', 'kind': 'date'},
-            {'key': 'contract_amount_origin', 'label': '原始金额', 'kind': 'amount', 'aliases': ('有效签约金额', '合同金额')},
+            {'key': 'contract_amount_origin', 'label': '签约金额', 'kind': 'amount', 'aliases': ('原始金额', '有效签约金额', '合同金额')},
+            {'key': 'contract_amount_non_cost', 'label': '不纳入成本金额', 'kind': 'amount'},
             {'key': 'cost_category', 'label': '成本科目归属'}, {'key': 'payment_method_desc', 'label': '付款方式'},
         ]
         LedgerImportDialog(self.parent, '合同台账', fields, lambda h, r, m: self.import_ledger_rows(h, r, m, fields))
@@ -2168,12 +2233,22 @@ class ContractMasterView:
                     unimported.append((row_number, row, '与现有合同重复，用户选择跳过'))
                     continue
                 contract_id = duplicate[0]['contract_id']
-                db.execute_write('''UPDATE contract_master SET contract_name=?, contract_party_a=?, contract_party_b=?, sign_date=?, contract_amount_origin=?, cost_category=?, payment_method_desc=?, project_period_id=?, is_cross_period=?, updated_at=CURRENT_TIMESTAMP WHERE contract_id=?''',
-                    (values['contract_name'], values['contract_party_a'], values['contract_party_b'], values['sign_date'], float(values['contract_amount_origin'] or 0), values['cost_category'] or '建安成本', values['payment_method_desc'], project_period_id, is_cross_period, contract_id))
+                signing_amount = float(values['contract_amount_origin'] or 0)
+                non_cost_amount = float(values['contract_amount_non_cost'] or 0)
+                if non_cost_amount > signing_amount:
+                    unimported.append((row_number, row, '不纳入成本金额不得大于签约金额'))
+                    continue
+                db.execute_write('''UPDATE contract_master SET contract_name=?, contract_party_a=?, contract_party_b=?, sign_date=?, contract_amount_origin=?, contract_amount_non_cost=?, cost_category=?, payment_method_desc=?, project_period_id=?, is_cross_period=?, updated_at=CURRENT_TIMESTAMP WHERE contract_id=?''',
+                    (values['contract_name'], values['contract_party_a'], values['contract_party_b'], values['sign_date'], signing_amount, non_cost_amount, values['cost_category'] or '建安成本', values['payment_method_desc'], project_period_id, is_cross_period, contract_id))
                 db.refresh_contract_rollups(contract_id)
                 updated += 1
             else:
                 cost_category = values['cost_category'] or '建安成本'
+                signing_amount = float(values['contract_amount_origin'] or 0)
+                non_cost_amount = float(values['contract_amount_non_cost'] or 0)
+                if non_cost_amount > signing_amount:
+                    unimported.append((row_number, row, '不纳入成本金额不得大于签约金额'))
+                    continue
                 if system_number_mode:
                     period = db.get_project_period(project_period_id)
                     prefix = build_prefix(number_settings, period.get('project_code'), period.get('period_code'), cost_category)
@@ -2182,14 +2257,14 @@ class ContractMasterView:
                         conn.execute('BEGIN')
                         registry_id, sequence_no = allocate_number(conn, 'contract', prefix, number_settings.get('contract_number_preserve_deleted', True))
                         values['contract_no'] = compose_number(prefix, sequence_no, number_settings.get('contract_number_use_sequence', True))
-                        cursor = conn.execute('''INSERT INTO contract_master (project_period_id, contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date, contract_amount_origin, is_cross_period, data_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)''',
-                            (project_period_id, values['contract_no'], values['contract_name'], cost_category, values['contract_party_a'], values['contract_party_b'], values['sign_date'], float(values['contract_amount_origin'] or 0), is_cross_period))
+                        cursor = conn.execute('''INSERT INTO contract_master (project_period_id, contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date, contract_amount_origin, contract_amount_non_cost, is_cross_period, data_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)''',
+                            (project_period_id, values['contract_no'], values['contract_name'], cost_category, values['contract_party_a'], values['contract_party_b'], values['sign_date'], signing_amount, non_cost_amount, is_cross_period))
                         contract_id = cursor.lastrowid; bind_number(conn, registry_id, contract_id); conn.commit()
                     except Exception:
                         conn.rollback(); raise
                 else:
-                    contract_id = db.execute_write('''INSERT INTO contract_master (project_period_id, contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date, contract_amount_origin, is_cross_period, data_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)''',
-                        (project_period_id, values['contract_no'], values['contract_name'], cost_category, values['contract_party_a'], values['contract_party_b'], values['sign_date'], float(values['contract_amount_origin'] or 0), is_cross_period))
+                    contract_id = db.execute_write('''INSERT INTO contract_master (project_period_id, contract_no, contract_name, cost_category, contract_party_a, contract_party_b, sign_date, contract_amount_origin, contract_amount_non_cost, is_cross_period, data_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)''',
+                        (project_period_id, values['contract_no'], values['contract_name'], cost_category, values['contract_party_a'], values['contract_party_b'], values['sign_date'], signing_amount, non_cost_amount, is_cross_period))
                 db.refresh_contract_rollups(contract_id)
                 created += 1
             if is_cross_period:

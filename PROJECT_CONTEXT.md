@@ -18,6 +18,8 @@
 
 本阶段建立项目知识库自动维护机制：文档中心、AI 接管入口、变更记录、可追踪自动区域及提交前 Git 钩子。
 
+近期业务口径已调整：合同原始金额的产品名称统一为“签约金额”；新增“不纳入成本金额”，纳入成本金额按“签约金额 - 不纳入成本金额”派生，动态合同金额和跨期成本分摊以纳入成本金额为基础。`contract_amount_origin` 作为数据库兼容键保留。
+
 ## 技术决策与原因
 
 - Tkinter + ttkbootstrap：当前正式交付链路成熟，适合 Windows 本地桌面应用。
@@ -40,13 +42,30 @@
 <!-- AUTO GENERATED START -->
 以下信息由工具生成，帮助 AI 判断当前代码基线；业务判断以人工维护章节为准。
 
-- 当前 Git 基线：`1b9b704`
+- 当前 Git 基线：`e037a72`
 - Python 源文件：88 个
 - 数据表：13 张（来自 `db_schema.sql`）
-- 待提交业务相关文件：3 个
+- 待提交业务相关文件：33 个
 
 最近变更摘要：
 - `README.md`
-- `scripts/install_git_hooks.py`
-- `scripts/update_project_docs.py`
+- `db_schema.sql`
+- `packaging/installer.iss`
+- `packaging/ledger_app.spec`
+- `packaging/version_info.txt`
+- `project_status.md`
+- `scripts/build_release.ps1`
+- `src/models/contract_recognizer.py`
+- `src/models/db_manager.py`
+- `src/qt_app/window.py`
+- `src/services/contract_service.py`
+- `src/services/dashboard_service.py`
+- `src/views/contract_change_view.py`
+- `src/views/contract_cross_view.py`
+- `src/views/contract_master_view.py`
+- `src/views/contract_non_cross_view.py`
+- `src/views/contract_payment_view.py`
+- `src/views/contract_settlement_view.py`
+- `src/views/contract_supplement_view.py`
+- `src/views/dashboard_html.py`
 <!-- AUTO GENERATED END -->

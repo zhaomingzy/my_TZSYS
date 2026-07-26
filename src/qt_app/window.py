@@ -16,7 +16,7 @@ from src.services import contract_service as contracts
 
 
 HEADERS = [('contract_id', 'ID'), ('contract_no', '合同编号'), ('contract_name', '合同名称'),
-           ('project_period', '项目分期'), ('sign_date', '签约日期'), ('contract_amount_origin', '原始金额'),
+           ('project_period', '项目分期'), ('sign_date', '签约日期'), ('contract_amount_origin', '签约金额'), ('contract_amount_cost_included', '纳入成本金额'),
            ('contract_amount_dynamic', '动态金额'), ('paid_amount', '已付款'), ('performance_status', '履约状态')]
 
 
@@ -66,7 +66,7 @@ class ContractTableModel(QAbstractTableModel):
             return None
         value = self.rows[index.row()].get(HEADERS[index.column()][0])
         key = HEADERS[index.column()][0]
-        if role == Qt.TextAlignmentRole and key in {'contract_amount_origin', 'contract_amount_dynamic', 'paid_amount'}:
+        if role == Qt.TextAlignmentRole and key in {'contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_dynamic', 'paid_amount'}:
             return Qt.AlignRight | Qt.AlignVCenter
         if role == Qt.ForegroundRole and key == 'performance_status':
             return QColor('#34A853' if value == 0 else '#FF9500' if value == 1 else '#FF3B30')
@@ -74,7 +74,7 @@ class ContractTableModel(QAbstractTableModel):
             return '' if value is None else str(value)
         if role != Qt.DisplayRole:
             return None
-        if key in {'contract_amount_origin', 'contract_amount_dynamic', 'paid_amount'}:
+        if key in {'contract_amount_origin', 'contract_amount_cost_included', 'contract_amount_dynamic', 'paid_amount'}:
             value = money(value)
         elif key == 'performance_status':
             value = contracts.PERFORMANCE_STATUS_LABELS.get(value, '')
@@ -131,7 +131,8 @@ class ContractDialog(QDialog):
         layout.addWidget(QLabel('合同录入信息', objectName='pageTitle'))
         form = QFormLayout()
         self.no = QLineEdit(); self.name = QLineEdit(); self.party_a = QLineEdit(); self.party_b = QLineEdit()
-        self.sign = QLineEdit(); self.start = QLineEdit(); self.end = QLineEdit(); self.amount = QLineEdit('0')
+        self.sign = QLineEdit(); self.start = QLineEdit(); self.end = QLineEdit(); self.amount = QLineEdit('0'); self.non_cost = QLineEdit('0'); self.cost_included = QLineEdit('0.00'); self.cost_included.setReadOnly(True)
+        self.amount.textChanged.connect(self._update_cost_included); self.non_cost.textChanged.connect(self._update_cost_included)
         self.period = QComboBox(); self.cross = QCheckBox('跨期合同')
         self.performance = QComboBox(); self.performance.addItems(contracts.PERFORMANCE_STATUS)
         self.settlement = QComboBox(); self.settlement.addItems(contracts.SETTLEMENT_STATUS)
@@ -140,7 +141,7 @@ class ContractDialog(QDialog):
         for option in contracts.project_period_options():
             self.period.addItem(option['label'], option['id'])
         for text, widget in [('合同编号', self.no), ('合同名称', self.name), ('甲方单位', self.party_a), ('乙方单位', self.party_b),
-                             ('签约日期', self.sign), ('履约开始', self.start), ('履约结束', self.end), ('原始金额', self.amount),
+                             ('签约日期', self.sign), ('履约开始', self.start), ('履约结束', self.end), ('签约金额', self.amount), ('不纳入成本金额', self.non_cost), ('纳入成本金额', self.cost_included),
                              ('项目分期', self.period), ('合同属性', self.cross), ('履约状态', self.performance),
                              ('结算状态', self.settlement), ('付款方式', self.payment)]:
             form.addRow(text, widget)
@@ -158,7 +159,7 @@ class ContractDialog(QDialog):
         self.no.setText(row.get('contract_no') or ''); self.name.setText(row.get('contract_name') or '')
         self.party_a.setText(row.get('contract_party_a') or ''); self.party_b.setText(row.get('contract_party_b') or '')
         self.sign.setText(row.get('sign_date') or ''); self.start.setText(row.get('start_date') or ''); self.end.setText(row.get('end_date') or '')
-        self.amount.setText(str(row.get('contract_amount_origin') or 0)); self.cross.setChecked(bool(row.get('is_cross_period')))
+        self.amount.setText(str(row.get('contract_amount_origin') or 0)); self.non_cost.setText(str(row.get('contract_amount_non_cost') or 0)); self._update_cost_included(); self.cross.setChecked(bool(row.get('is_cross_period')))
         self.performance.setCurrentText(contracts.PERFORMANCE_STATUS_LABELS.get(row.get('performance_status'), '履行中'))
         self.settlement.setCurrentText(contracts.SETTLEMENT_STATUS_LABELS.get(row.get('settlement_status'), '未结算'))
         self.payment.setPlainText(row.get('payment_method_desc') or '')
@@ -170,12 +171,19 @@ class ContractDialog(QDialog):
         if path:
             self.file_path = path; self.file_label.setText(path)
 
+    def _update_cost_included(self):
+        try:
+            value = float(self.amount.text() or 0) - float(self.non_cost.text() or 0)
+            self.cost_included.setText(f'{value:.2f}' if value >= 0 else '')
+        except ValueError:
+            self.cost_included.setText('')
+
     def _save(self):
         try:
             contracts.save_contract({
                 'contract_no': self.no.text(), 'contract_name': self.name.text(), 'contract_party_a': self.party_a.text(),
                 'contract_party_b': self.party_b.text(), 'sign_date': self.sign.text(), 'start_date': self.start.text(),
-                'end_date': self.end.text(), 'contract_amount_origin': self.amount.text(), 'project_period_id': self.period.currentData(),
+                'end_date': self.end.text(), 'contract_amount_origin': self.amount.text(), 'contract_amount_non_cost': self.non_cost.text(), 'project_period_id': self.period.currentData(),
                 'is_cross_period': self.cross.isChecked(), 'performance_status': self.performance.currentText(),
                 'settlement_status': self.settlement.currentText(), 'payment_method_desc': self.payment.toPlainText(),
             }, self.contract_id, self.file_path)

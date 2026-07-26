@@ -1,11 +1,14 @@
-#define AppName "地产成本综合台账管理系统V1.1"
+#define AppName "地产成本综合台账管理系统V1.2"
 #define OldAppName "地产成本台账管理系统"
+#define InstallDirName "地产成本综合台账管理系统"
+#define LegacyV11AppName "地产成本综合台账管理系统V1.1"
+#define LegacyV12AppName "地产成本综合台账管理系统V1.2"
 #define DataDirName "地产成本台账管理系统"
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.2.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\dist\地产成本综合台账管理系统V1.1"
+  #define SourceDir "..\dist\地产成本综合台账管理系统V1.2"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\release"
@@ -16,9 +19,9 @@ AppId={{6B10B89B-CC18-49E3-9328-041B4945BC37}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName}
-VersionInfoVersion=1.1.0.0
-DefaultDirName={autopf}\{#AppName}
-DefaultGroupName={#AppName}
+VersionInfoVersion=1.2.0.0
+DefaultDirName={autopf}\{#InstallDirName}
+DefaultGroupName={#InstallDirName}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
@@ -30,6 +33,8 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppName}.exe
 SetupLogging=yes
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
@@ -57,6 +62,13 @@ Filename: "{app}\{#AppName}.exe"; Description: "启动 {#AppName}"; Flags: nowai
 Type: files; Name: "{app}\{#OldAppName}.exe"
 Type: files; Name: "{commondesktop}\{#OldAppName}.lnk"
 Type: files; Name: "{group}\{#OldAppName}.lnk"
+; Remove program files and shortcuts from versioned releases. ProgramData is not touched.
+Type: filesandordirs; Name: "{autopf}\{#LegacyV11AppName}"
+Type: filesandordirs; Name: "{autopf}\{#LegacyV12AppName}"
+Type: filesandordirs; Name: "{commonprograms}\{#LegacyV11AppName}"
+Type: filesandordirs; Name: "{commonprograms}\{#LegacyV12AppName}"
+Type: files; Name: "{commondesktop}\{#LegacyV11AppName}.lnk"
+Type: files; Name: "{commondesktop}\{#LegacyV12AppName}.lnk"
 
 [UninstallDelete]
 ; Deliberately keep everything below {commonappdata}\{#DataDirName}.

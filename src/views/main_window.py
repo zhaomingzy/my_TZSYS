@@ -187,11 +187,16 @@ class MainWindow:
         self.content_hint_var = tk.StringVar()
         content_header = ttk.Frame(self.content_frame)
         content_header.grid(row=0, column=0, sticky='ew', pady=(0, 10))
+        content_header.columnconfigure(0, weight=1)
         self.content_title_label = ttk.Label(
             content_header, textvariable=self.content_title_var, style='PageTitle.TLabel',
         )
-        self.content_title_label.pack(anchor='w')
-        ttk.Label(content_header, textvariable=self.content_hint_var, style='PageHint.TLabel').pack(anchor='w', pady=(2, 0))
+        self.content_title_label.grid(row=0, column=0, sticky='w')
+        ttk.Label(content_header, textvariable=self.content_hint_var, style='PageHint.TLabel').grid(
+            row=1, column=0, sticky='w', pady=(2, 0)
+        )
+        self.page_actions = ttk.Frame(content_header)
+        self.page_actions.grid(row=0, column=1, rowspan=2, sticky='e')
         content_viewport = ttk.Frame(self.content_frame)
         content_viewport.grid(row=1, column=0, sticky='nsew')
         content_viewport.columnconfigure(0, weight=1)
@@ -282,6 +287,7 @@ class MainWindow:
         self._active_view_host.pack(fill=tk.BOTH, expand=True)
         if created:
             apply_action_button_hierarchy(self._active_view_host)
+        self._configure_page_actions(view_key, self.current_view_instance)
         self._refresh_cached_view_if_dirty(view_key)
 
         self.current_view = view_key
@@ -295,6 +301,21 @@ class MainWindow:
             self.root.after_idle(lambda view=self.current_view_instance: self._activate_dashboard_view(view))
         else:
             self._request_content_size_sync()
+
+    def _configure_page_actions(self, view_key, view):
+        """Keep page-level actions visible above the scrolling content area."""
+        for child in self.page_actions.winfo_children():
+            child.destroy()
+        if view_key != 'settings' or view is None:
+            return
+        ttk.Button(
+            self.page_actions, text='恢复默认设置', command=view.on_reset,
+            style='Secondary.TButton',
+        ).pack(side=tk.RIGHT)
+        ttk.Button(
+            self.page_actions, text='保存设置', command=view.on_save,
+            style='Primary.TButton',
+        ).pack(side=tk.RIGHT, padx=(0, 8))
 
     def _get_view(self, view_key):
         """Return a view host and instance, reusing only high-frequency ledgers."""
