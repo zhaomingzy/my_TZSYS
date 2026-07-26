@@ -198,14 +198,21 @@ def changed_files(staged: bool) -> list[str]:
 
 def relevant_changes(staged: bool) -> list[str]:
     ignored_prefixes = ("docs/", ".githooks/")
-    ignored_files = {"CHANGELOG.md", "AI_CONTEXT.md", "PROJECT_CONTEXT.md"}
+    ignored_files = {
+        "CHANGELOG.md", "AI_CONTEXT.md", "PROJECT_CONTEXT.md",
+        "scripts/update_project_docs.py",
+    }
     ignored_suffixes = {".xlsx", ".xls", ".docx", ".pdf", ".lnk"}
+    # Recovery scratch files are intentionally left outside the knowledge-base
+    # signal until their owner decides whether they belong in the project.
+    ignored_name_prefixes = ("temp_",)
     return [
         path
         for path in changed_files(staged)
         if not path.startswith(ignored_prefixes)
         and path not in ignored_files
         and Path(path).suffix.lower() not in ignored_suffixes
+        and not Path(path).name.lower().startswith(ignored_name_prefixes)
     ]
 
 

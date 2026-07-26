@@ -9,36 +9,11 @@
 
 ### 待发布变更摘要
 
-- 数据库模型或迁移实现
-- 内部接口或业务服务
-- 桌面端功能或界面
-- 工程化、依赖或交付链路
-- 自动化测试
+- 项目结构或维护资料
 
 ### 涉及文件
 
-- `README.md`
-- `main.py`
-- `packaging/app_version.py`
-- `packaging/installer.iss`
-- `packaging/ledger_app.spec`
-- `packaging/version_info.txt`
-- `scripts/build_release.ps1`
-- `src/models/db_manager.py`
-- `src/services/credential_store.py`
-- `src/views/contract_cross_view.py`
-- `src/views/contract_master_view.py`
-- `src/views/dashboard_canvas.py`
-- `src/views/dashboard_html.py`
-- `src/views/dashboard_view.py`
-- `src/views/main_window.py`
-- `src/views/project_period_view.py`
-- `src/views/settings_view.py`
-- `src/views/ui_theme.py`
-- `tests/test_contract_master_db.py`
-- `tests/test_dashboard_bootstrap.py`
-- `tests/test_dashboard_html.py`
-- `tests/test_treeview_interactions.py`
+- 当前无待发布的业务相关变更。
 
 发布时请将本区内容人工整理到对应版本标题下；该动作不由脚本自动完成。
 <!-- AUTO GENERATED END -->
