@@ -202,7 +202,7 @@ def relevant_changes(staged: bool) -> list[str]:
         "CHANGELOG.md", "AI_CONTEXT.md", "PROJECT_CONTEXT.md",
         "scripts/update_project_docs.py",
     }
-    ignored_suffixes = {".xlsx", ".xls", ".docx", ".pdf", ".lnk"}
+    ignored_suffixes = {".xlsx", ".xls", ".docx", ".pdf", ".lnk", ".ini"}
     # Recovery scratch files are intentionally left outside the knowledge-base
     # signal until their owner decides whether they belong in the project.
     ignored_name_prefixes = ("temp_",)
