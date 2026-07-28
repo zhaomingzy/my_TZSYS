@@ -9,14 +9,30 @@
 
 ### 待发布变更摘要
 
-- 项目结构或维护资料
+- 内部接口或业务服务
+- 桌面端功能或界面
+- 工程化、依赖或交付链路
 
 ### 涉及文件
 
-- 当前无待发布的业务相关变更。
+- `README.md`
+- `packaging/app_version.py`
+- `packaging/installer.iss`
+- `packaging/version_info.txt`
+- `scripts/build_release.ps1`
+- `src/services/credential_store.py`
+- `src/views/settings_view.py`
 
 发布时请将本区内容人工整理到对应版本标题下；该动作不由脚本自动完成。
 <!-- AUTO GENERATED END -->
+
+## [1.3.4] - 2026-07-28
+
+状态：待发布构建验证。
+
+### 修改
+
+- 统一应用、构建、安装器、知识库与 AI 接管入口版本标识为 V1.3.4 / 1.3.4.0。
 
 ## [1.3.1] - 2026-07-28
 

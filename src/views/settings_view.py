@@ -20,7 +20,7 @@ from src.services.credential_store import CredentialStoreError, delete_api_key, 
 from src.services.contract_numbering import COST_CATEGORIES, compose_number, renumber_system_contracts, system_contract_count, validate_number_settings
 from src.views.ui_theme import TickCheckbutton
 
-APP_VERSION = 'V1.3.1'
+APP_VERSION = 'V1.3.4'
 
 
 SETTINGS_SEARCH_ENTRIES = (

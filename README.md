@@ -124,7 +124,7 @@ packaging/vendor/poppler/Library/bin/
 
 ```powershell
 python -m pip install -r requirements-build.txt
-powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1 -Version 1.3.0
+powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1 -Version 1.3.4
 ```
 
 脚本会重新生成脱敏演示库、构建目录包和安装包，并在 `release` 中生成便携 ZIP、安装程序及 SHA-256 文件。若开发机尚未安装 Inno Setup，可加 `-SkipInstaller` 仅验证 PyInstaller 目录包。
