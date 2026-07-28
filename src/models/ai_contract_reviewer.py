@@ -42,6 +42,17 @@ REVIEW_FIELDS = (
     'contract_name', 'contract_no', 'contract_party_a', 'contract_party_b',
     'sign_date', 'start_date', 'end_date', 'contract_amount_origin',
 )
+BATCH_REPAIR_FIELDS = {
+    'contract_no': 80,
+    'contract_name': 120,
+    'contract_party_a': 100,
+    'contract_party_b': 100,
+    'sign_date': 20,
+    'start_date': 20,
+    'end_date': 20,
+    'contract_amount_origin': 30,
+    'payment_method_desc': 700,
+}
 
 
 def load_ai_review_settings():
@@ -230,6 +241,79 @@ def review_handwritten_contract_number(image_path, local_candidate='', progress_
         return value, ''
     except (OSError, ValueError, urllib.error.URLError) as exc:
         return '', f'AI 图片识别失败：{exc}'
+
+
+def suspicious_batch_repair_fields(recognized):
+    """Return only field values that have clear OCR overflow or formatting symptoms."""
+    suspicious = {}
+    clause_markers = ('签订', '签约', '合同价款', '付款方式', '以下简称')
+    for field, maximum in BATCH_REPAIR_FIELDS.items():
+        value = str((recognized or {}).get(field) or '').strip()
+        if not value:
+            continue
+        if len(value) > maximum or '\n' in value or re.search(r'[」讠阝�]', value):
+            suspicious[field] = value
+            continue
+        if field in {'contract_party_a', 'contract_party_b'} and (
+            re.search(r'^(?:甲方|乙方|发包人|承包人)\s*[:：]', value)
+            or any(marker in value for marker in clause_markers)
+        ):
+            suspicious[field] = value
+        elif field == 'contract_no' and not re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9_\-./()（）]+', value):
+            suspicious[field] = value
+        elif field in {'sign_date', 'start_date', 'end_date'} and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+            suspicious[field] = value
+        elif field == 'contract_amount_origin' and not re.fullmatch(r'\d+(?:\.\d+)?', value):
+            suspicious[field] = value
+    return suspicious
+
+
+def repair_batch_recognition_fields(recognized, file_path='', progress_callback=None):
+    """Conservatively repair only obvious OCR field overflow before batch preview."""
+    repaired = dict(recognized or {})
+    candidates = suspicious_batch_repair_fields(repaired)
+    if not candidates:
+        repaired['_batch_ai_repair_status'] = '未发现明显字段异常，无需 AI 修复'
+        return repaired
+    settings = load_ai_review_settings()
+    if not settings['enabled'] or not settings['api_key']:
+        repaired['_batch_ai_repair_status'] = '存在明显字段异常，未启用或未配置 AI 修复'
+        return repaired
+    if progress_callback:
+        progress_callback('当前 AI 正在修复明显字段异常')
+    prompt = (
+        '你是合同 OCR 字段清洗助手。只修复下列候选字段的明显错误，只输出 JSON 对象。\n'
+        '规则：删除字段标签、条款尾部、括号说明和明显 OCR 乱码；单位名称只保留组织全称；'
+        '日期必须是 YYYY-MM-DD，金额必须是纯数字。无法从证据确认或字段明显错误时，'
+        '必须把该字段返回空字符串，不得猜测或补写。不要返回候选之外的字段。\n'
+        f'文件名：{os.path.basename(file_path or "")}\n'
+        f'待修复候选：{json.dumps(candidates, ensure_ascii=False)}\n'
+        f'版面关键区块：\n{str(repaired.get("_layout_context") or "无")[:9000]}'
+    )
+    try:
+        corrections = parse_review_response(call_chat_completion(prompt, settings))
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        repaired['_batch_ai_repair_status'] = f'AI 修复失败，已保留识别结果：{exc}'
+        return repaired
+    cleared = []
+    changed = []
+    for field, old_value in candidates.items():
+        if field not in corrections:
+            continue
+        value = str(corrections[field] or '').strip()
+        if not value:
+            repaired[field] = ''
+            cleared.append(field)
+        elif len(value) <= BATCH_REPAIR_FIELDS[field] and value != old_value:
+            repaired[field] = value
+            changed.append(field)
+    summary = []
+    if changed:
+        summary.append('已修正：' + '、'.join(changed))
+    if cleared:
+        summary.append('已清空待人工填写：' + '、'.join(cleared))
+    repaired['_batch_ai_repair_status'] = '；'.join(summary) or 'AI 未返回可确认的修复结果'
+    return repaired
 
 
 def request_chat_completion(prompt, settings, timeout=45, messages=None):

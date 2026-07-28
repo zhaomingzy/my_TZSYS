@@ -62,11 +62,12 @@ def find_contract_option(options, contract_id):
 class SearchableContractSelector(ttk.Frame):
     """Entry and live result list that returns a selected contract ID."""
 
-    def __init__(self, parent, options, on_selected=None, result_height=7, **kwargs):
+    def __init__(self, parent, options, on_selected=None, on_preview=None, result_height=7, **kwargs):
         super().__init__(parent, **kwargs)
         self.options = list(options)
         self.filtered_options = []
         self.on_selected = on_selected
+        self.on_preview = on_preview
         self.selected_id = None
         self.pending_id = None
         self._updating = False
@@ -164,6 +165,9 @@ class SearchableContractSelector(ttk.Frame):
         if not option:
             return
         self.pending_id = option['id']
+        on_preview = getattr(self, 'on_preview', None)
+        if on_preview:
+            on_preview(option['id'])
 
     def _on_result_click(self, event):
         item_id = self.result_tree.identify_row(event.y)

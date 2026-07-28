@@ -2,6 +2,12 @@ from datetime import datetime
 import traceback
 
 from src.runtime_paths import data_path, initialize_runtime_data
+from src.services.windows_integration import (
+    acquire_single_instance,
+    release_single_instance,
+    set_windows_app_user_model_id,
+    start_activation_listener,
+)
 
 ERROR_LOG_PATH = data_path('logs', 'startup-error.log', create_parent=True)
 
@@ -34,18 +40,25 @@ def show_startup_error(log_path):
 
 
 def main():
-    initialize_runtime_data()
-    import tkinter as tk
-    import ttkbootstrap as ttkb
-    from src.views.main_window import MainWindow
+    if not acquire_single_instance():
+        return
+    try:
+        initialize_runtime_data()
+        set_windows_app_user_model_id()
+        import tkinter as tk
+        import ttkbootstrap as ttkb
+        from src.views.main_window import MainWindow
 
-    root = tk.Tk()
-    root.resizable(True, True)
-    # Keep the existing Tk root and startup flow while letting ttkbootstrap
-    # provide modern widget elements and semantic dashboard styles.
-    ttkb.Style(theme='cosmo')
-    app = MainWindow(root)
-    app.run()
+        root = tk.Tk()
+        root.resizable(True, True)
+        # Keep the existing Tk root and startup flow while letting ttkbootstrap
+        # provide modern widget elements and semantic dashboard styles.
+        ttkb.Style(theme='cosmo')
+        app = MainWindow(root)
+        start_activation_listener(root, app.maximize_window)
+        app.run()
+    finally:
+        release_single_instance()
 
 
 if __name__ == '__main__':

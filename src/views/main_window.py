@@ -29,6 +29,7 @@ from src.views.project_period_suggestions import (
 )
 from src.views.ui_theme import COLORS, apply_action_button_hierarchy, apply_app_style
 from src.runtime_paths import resource_path
+from src.services.tray_controller import TrayController
 
 
 class MainWindow:
@@ -67,10 +68,23 @@ class MainWindow:
             self.root.iconbitmap(resource_path('assets', 'app.ico'))
         except tk.TclError:
             pass
+        try:
+            self._taskbar_icon = tk.PhotoImage(file=resource_path('assets', 'app-icon.png'))
+            self.root.iconphoto(True, self._taskbar_icon)
+        except tk.TclError:
+            self._taskbar_icon = None
+        self.tray = TrayController(
+            self.root,
+            resource_path('assets', 'app-icon.png'),
+            '本地成本台账系统',
+        )
+        self.root.protocol('WM_DELETE_WINDOW', self.tray.request_exit)
+        self.root.bind('<Map>', self._maximize_on_restore, add='+')
         self.root.geometry('1400x800')
         self.root.minsize(1080, 620)
         apply_app_style(self.root)
         self._setup_ui()
+        self.tray.start()
         self.root.after_idle(self._maximize_window)
 
     def _maximize_window(self):
@@ -80,6 +94,13 @@ class MainWindow:
         except tk.TclError:
             # Keep the configured 1400x800 geometry on platforms without zoomed state.
             pass
+
+    def _maximize_on_restore(self, event):
+        if event.widget is self.root:
+            self.root.after_idle(self._maximize_window)
+
+    def maximize_window(self):
+        self.tray.maximize_window()
 
     def _setup_ui(self):
         self.root.columnconfigure(0, weight=1)
@@ -761,4 +782,7 @@ class MainWindow:
         self.content_canvas.yview_moveto(min(offset / maximum, 1))
 
     def run(self):
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            self.tray.stop()

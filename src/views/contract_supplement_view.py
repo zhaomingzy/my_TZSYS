@@ -15,12 +15,11 @@ from tkinter import filedialog, messagebox, ttk
 from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
 from src.models.contract_recognizer import recognize_contract_file
 from src.models.db_manager import db
-from src.services.app_settings import load_app_settings
-from src.services.contract_numbering import allocate as allocate_number, bind as bind_number, format_sequence, mark_deleted, next_sequence, registration as number_registration
+from src.services.contract_numbering import allocate as allocate_number, bind as bind_number, mark_deleted, next_sequence, registration as number_registration
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
-from src.views.attachment_preview import AttachmentClickPreviewController
+from src.views.attachment_preview import AttachmentClickPreviewController, AttachmentLinkPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.ui_theme import (
     add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields,
@@ -161,6 +160,15 @@ def format_project_period(row):
 
 def format_money(value):
     return f'{float(value or 0):,.2f}'
+
+
+def build_supplement_defaults(contract_no, contract_name, sequence_no):
+    """Build the generated source fields for a new supplement agreement."""
+    contract_no = str(contract_no or '').strip()
+    contract_name = str(contract_name or '').strip()
+    number = f'{contract_no}-B{int(sequence_no):02d}' if contract_no else ''
+    name = f'{contract_name}补充协议' if contract_name else ''
+    return {'supplement_no': number, 'supplement_name': name, 'name_suffix_start': len(contract_name)}
 
 
 def get_contract_options(database):
@@ -465,10 +473,10 @@ class SupplementEntryDialog:
         self.supplement_id = supplement_id
         self.existing_file_id = None
         self.file_path = None
+        self.existing_attachment_path = ''
         self.save_attachment_choice = None
         self.contract_options = []
-        self.number_settings = load_app_settings()
-        self.system_number_mode = self.number_settings.get('contract_number_mode') == 'system'
+        self.auto_supplement_number = True
         configure_supplement_field_styles()
 
         self.window = tk.Toplevel(parent)
@@ -487,10 +495,11 @@ class SupplementEntryDialog:
         self.field_vars = {}
         definitions = [
             ('搜索合同', 0, 0),
-            ('补充编号', 1, 0), ('补充名称', 1, 1), ('补充类型', 1, 2),
-            ('补充金额', 2, 0), ('是否影响原金额', 2, 1), ('状态', 2, 2),
-            ('签订日期', 3, 0), ('生效日期', 3, 1),
-            ('备注', 4, 0),
+            ('补充编号', 1, 0), ('补充类型', 1, 2),
+            ('补充名称', 2, 0),
+            ('补充金额', 3, 0), ('是否影响原金额', 3, 1), ('状态', 3, 2),
+            ('签订日期', 4, 0), ('生效日期', 4, 1),
+            ('备注', 5, 0),
         ]
         required_labels = {'补充编号', '补充名称', '补充金额', '签订日期'}
         for label, row, col in definitions:
@@ -503,15 +512,20 @@ class SupplementEntryDialog:
                 )
 
         self.contract_options = get_contract_options(db)
-        self.contract_selector = SearchableContractSelector(form, self.contract_options, on_selected=self.on_contract_selected)
+        self.contract_selector = SearchableContractSelector(
+            form,
+            self.contract_options,
+            on_selected=self.on_contract_selected,
+            on_preview=self.on_contract_preview,
+        )
         self.contract_selector.grid(row=0, column=1, columnspan=5, sticky=tk.EW, padx=4, pady=4)
 
         for label, row, col in (
             ('补充编号', 1, 0),
-            ('补充名称', 1, 1),
-            ('补充金额', 2, 0),
-            ('签订日期', 3, 0), ('生效日期', 3, 1),
-            ('备注', 4, 0),
+            ('补充名称', 2, 0),
+            ('补充金额', 3, 0),
+            ('签订日期', 4, 0), ('生效日期', 4, 1),
+            ('备注', 5, 0),
         ):
             if label in {'签订日期', '生效日期'}:
                 variable = tk.StringVar()
@@ -538,7 +552,8 @@ class SupplementEntryDialog:
                 self.fields[label] = entry
                 continue
             entry = ttk.Entry(form, width=22, style=SUPPLEMENT_MANUAL_ENTRY_STYLE)
-            entry.grid(row=row, column=col * 2 + 1, sticky=tk.EW, padx=4, pady=4)
+            columnspan = 5 if label == '补充名称' else 1
+            entry.grid(row=row, column=col * 2 + 1, columnspan=columnspan, sticky=tk.EW, padx=4, pady=4)
             self.fields[label] = entry
 
         self.type_combo = ttk.Combobox(form, values=tuple(SUPPLEMENT_TYPES), width=20, state='readonly', style=SUPPLEMENT_MANUAL_COMBO_STYLE)
@@ -547,19 +562,22 @@ class SupplementEntryDialog:
 
         self.affects_combo = ttk.Combobox(form, values=tuple(YES_NO), width=20, state='readonly', style=SUPPLEMENT_MANUAL_COMBO_STYLE)
         self.affects_combo.set('是')
-        self.affects_combo.grid(row=2, column=3, sticky=tk.EW, padx=4, pady=4)
+        self.affects_combo.grid(row=3, column=3, sticky=tk.EW, padx=4, pady=4)
 
         self.status_combo = ttk.Combobox(form, values=tuple(SUPPLEMENT_STATUS), width=20, state='readonly', style=SUPPLEMENT_MANUAL_COMBO_STYLE)
         self.status_combo.set('生效')
-        self.status_combo.grid(row=2, column=5, sticky=tk.EW, padx=4, pady=4)
+        self.status_combo.grid(row=3, column=5, sticky=tk.EW, padx=4, pady=4)
 
         for col in (1, 3, 5):
             form.columnconfigure(col, weight=1)
 
         file_frame = ttk.Frame(main)
         file_frame.pack(fill=tk.X, pady=(10, 0))
-        self.file_label = ttk.Label(file_frame, text='未选择附件')
+        self.file_label = tk.Label(file_frame, text='未选择附件', anchor=tk.W, foreground='#6B7280')
         self.file_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.file_label_preview_controller = AttachmentLinkPreviewController(
+            self.file_label, self.get_preview_attachment_path, parent=self.window,
+        )
         ttk.Button(file_frame, text='选择附件', command=self.browse_file).pack(side=tk.LEFT, padx=4)
         self.recognize_button = ttk.Button(file_frame, text='识别字段', command=self.on_recognize_file)
         self.recognize_button.pack(side=tk.LEFT, padx=4)
@@ -576,20 +594,29 @@ class SupplementEntryDialog:
         self.load_contracts()
         if self.supplement_id:
             self.load_existing_supplement()
-        elif self.system_number_mode:
+        elif self.auto_supplement_number:
             self.fields['补充编号'].configure(state='readonly')
 
     def on_contract_selected(self, contract_id):
-        if not self.system_number_mode or self.supplement_id:
+        self.on_contract_preview(contract_id)
+
+    def on_contract_preview(self, contract_id):
+        if self.supplement_id:
             return
-        rows = db.execute_query('SELECT contract_no FROM contract_master WHERE contract_id=?', (contract_id,))
-        value = ''
+        rows = db.execute_query(
+            'SELECT contract_no, contract_name FROM contract_master WHERE contract_id=?',
+            (contract_id,),
+        )
+        defaults = {'supplement_no': '', 'supplement_name': '', 'name_suffix_start': 0}
         if rows:
             seq, _reuse = next_sequence(db.connect(), 'supplement', str(contract_id), True)
-            value = f"{rows[0]['contract_no']}-B{format_sequence(seq)}"
+            defaults = build_supplement_defaults(rows[0]['contract_no'], rows[0]['contract_name'], seq)
         self.fields['补充编号'].configure(state='normal')
-        self.set_field_value('补充编号', value)
+        self.set_field_value('补充编号', defaults['supplement_no'])
         self.fields['补充编号'].configure(state='readonly')
+        self.set_field_value('补充名称', defaults['supplement_name'])
+        name_entry = self.fields['补充名称']
+        name_entry.selection_range(defaults['name_suffix_start'], tk.END)
 
     def load_contracts(self, selected_id=None):
         self.contract_options = get_contract_options(db)
@@ -617,9 +644,10 @@ class SupplementEntryDialog:
         self.affects_combo.set(YES_NO_LABELS.get(row['affects_origin_amount'], '是'))
         self.status_combo.set(SUPPLEMENT_STATUS_LABELS.get(row['status'], '生效'))
         self.existing_file_id = row['file_id']
+        self.existing_attachment_path = row.get('file_path') or ''
         if self.existing_file_id:
             attachment_name = row.get('file_name') or f'附件ID {self.existing_file_id}'
-            self.file_label.config(text=f'当前附件: {attachment_name}')
+            self.update_file_label(attachment_name)
         self.attachment_status_var.set('附件保存状态：保留已有附件')
         if number_registration(db.connect(), 'supplement', self.supplement_id):
             self.fields['补充编号'].configure(state='readonly')
@@ -637,8 +665,21 @@ class SupplementEntryDialog:
         if path:
             self.file_path = path
             self.save_attachment_choice = None
-            self.file_label.config(text=f'已选: {os.path.basename(path)}')
+            self.update_file_label(os.path.basename(path))
             self.attachment_status_var.set('附件保存状态：未决定')
+
+    def get_preview_attachment_path(self):
+        return self.file_path or self.existing_attachment_path or ''
+
+    def update_file_label(self, file_name=None):
+        if file_name:
+            self.file_label.config(
+                text=f'附件：{file_name}（单击预览，双击默认程序打开）',
+                foreground='#0066CC',
+                cursor='hand2',
+            )
+            return
+        self.file_label.config(text='未选择附件', foreground='#6B7280', cursor='')
 
     def open_ai_review_settings(self):
         AiReviewSettingsDialog(self.window)
@@ -756,7 +797,7 @@ class SupplementEntryDialog:
         if not self.contract_selector.get_selected_id():
             missing.append(self.contract_selector)
         for label in ('补充编号', '补充名称', '补充金额', '签订日期'):
-            if label == '补充编号' and self.system_number_mode and not self.supplement_id:
+            if label == '补充编号' and self.auto_supplement_number and not self.supplement_id:
                 continue
             if not self.get_field_value(label):
                 missing.append(self.fields[label])
@@ -765,14 +806,16 @@ class SupplementEntryDialog:
             return
         try:
             values = self.collect_values()
-            if self.system_number_mode and self.supplement_id is None:
+            if self.auto_supplement_number and self.supplement_id is None:
                 data = normalize_supplement_values(db, values)
                 contract = db.execute_query('SELECT contract_no FROM contract_master WHERE contract_id=?', (data['contract_id'],))[0]
                 conn = db.connect()
                 try:
                     conn.execute('BEGIN')
                     registry_id, sequence_no = allocate_number(conn, 'supplement', str(data['contract_id']), True)
-                    data['supplement_no'] = f"{contract['contract_no']}-B{format_sequence(sequence_no)}"
+                    data['supplement_no'] = build_supplement_defaults(
+                        contract['contract_no'], data['supplement_name'].removesuffix('补充协议'), sequence_no,
+                    )['supplement_no']
                     cursor = conn.execute(
                         '''INSERT INTO contract_supplement
                            (contract_id, project_period_id, supplement_no, supplement_name, supplement_type,

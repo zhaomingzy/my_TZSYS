@@ -11,6 +11,8 @@ from src.models.ai_contract_reviewer import (
     parse_review_response,
     review_contract_recognition,
     review_handwritten_contract_number,
+    repair_batch_recognition_fields,
+    suspicious_batch_repair_fields,
     should_ai_review,
     save_ai_review_settings,
     test_ai_review_connection,
@@ -127,6 +129,38 @@ class AiContractReviewerTest(unittest.TestCase):
         self.assertEqual(value, '')
         self.assertIn('未启用', error)
         completion.assert_not_called()
+
+    def test_batch_repair_targets_only_obvious_overflow_or_invalid_fields(self):
+        candidates = suspicious_batch_repair_fields({
+            'contract_name': '测试合同',
+            'contract_party_a': '北京测试有限公司（以下简称甲方）负责全部项目实施及其他条款内容',
+            'sign_date': '2026/7/1',
+        })
+
+        self.assertNotIn('contract_name', candidates)
+        self.assertIn('contract_party_a', candidates)
+        self.assertIn('sign_date', candidates)
+
+    def test_batch_repair_can_clear_obviously_wrong_field_without_guessing(self):
+        recognized = {
+            'contract_party_a': '甲方：北京测试有限公司（以下简称甲方）负责全部项目实施及其他条款内容',
+            '_layout_context': '第1页/主体信息区：甲方：北京测试有限公司',
+        }
+        with patch('src.models.ai_contract_reviewer.load_ai_review_settings', return_value={
+            'enabled': True, 'api_key': 'sk-test', 'model': 'qwen-plus', 'base_url': 'https://example.test',
+        }), patch('src.models.ai_contract_reviewer.call_chat_completion', return_value='{"contract_party_a":""}'):
+            repaired = repair_batch_recognition_fields(recognized, '测试合同.pdf')
+
+        self.assertEqual(repaired['contract_party_a'], '')
+        self.assertIn('已清空待人工填写', repaired['_batch_ai_repair_status'])
+
+    def test_batch_repair_skips_network_when_no_obvious_problem(self):
+        recognized = {'contract_name': '测试合同', 'contract_party_a': '测试甲方有限公司'}
+        with patch('src.models.ai_contract_reviewer.call_chat_completion') as completion:
+            repaired = repair_batch_recognition_fields(recognized, '测试合同.pdf')
+
+        completion.assert_not_called()
+        self.assertIn('无需 AI 修复', repaired['_batch_ai_repair_status'])
 
     def test_provider_api_keys_are_stored_in_credential_store_not_json(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -18,7 +18,7 @@ from src.models.db_manager import db
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
-from src.views.attachment_preview import AttachmentClickPreviewController
+from src.views.attachment_preview import AttachmentClickPreviewController, AttachmentLinkPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.ui_theme import (
     add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields,
@@ -421,6 +421,7 @@ class SettlementEntryDialog:
         self.settlement_id = settlement_id
         self.existing_file_id = None
         self.file_path = None
+        self.existing_attachment_path = ''
         self.contract_options = []
         self.field_vars = {}
 
@@ -535,8 +536,11 @@ class SettlementEntryDialog:
 
         file_frame = ttk.Frame(main)
         file_frame.pack(fill=tk.X, pady=(10, 0))
-        self.file_label = ttk.Label(file_frame, text='未选择结算附件')
+        self.file_label = tk.Label(file_frame, text='未选择结算附件', anchor=tk.W, foreground='#6B7280')
         self.file_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.file_label_preview_controller = AttachmentLinkPreviewController(
+            self.file_label, self.get_preview_attachment_path, parent=self.window,
+        )
         ttk.Button(file_frame, text='选择附件', command=self.browse_file).pack(side=tk.LEFT, padx=4)
         self.recognize_button = ttk.Button(file_frame, text='识别字段', command=self.on_recognize_file)
         self.recognize_button.pack(side=tk.LEFT, padx=4)
@@ -578,15 +582,29 @@ class SettlementEntryDialog:
         self.basis_text.insert('1.0', row['settlement_basis'] or '')
         self.remark_text.insert('1.0', row['remark'] or '')
         self.existing_file_id = row['file_id']
+        self.existing_attachment_path = row.get('attachment_path') or ''
         if self.existing_file_id:
             attachment = row['attachment_name'] or self.existing_file_id
-            self.file_label.config(text=f'当前附件: {attachment}')
+            self.update_file_label(attachment)
 
     def browse_file(self):
         path = filedialog.askopenfilename(parent=self.window)
         if path:
             self.file_path = path
-            self.file_label.config(text=f'已选: {os.path.basename(path)}')
+            self.update_file_label(os.path.basename(path))
+
+    def get_preview_attachment_path(self):
+        return self.file_path or self.existing_attachment_path or ''
+
+    def update_file_label(self, file_name=None):
+        if file_name:
+            self.file_label.config(
+                text=f'附件：{file_name}（单击预览，双击默认程序打开）',
+                foreground='#0066CC',
+                cursor='hand2',
+            )
+            return
+        self.file_label.config(text='未选择结算附件', foreground='#6B7280', cursor='')
 
     def open_ai_review_settings(self):
         AiReviewSettingsDialog(self.window)

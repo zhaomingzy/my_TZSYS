@@ -22,7 +22,7 @@ a = Analysis(
     pathex=[str(root)],
     binaries=[],
     datas=datas,
-    hiddenimports=["tkinterweb", "ttkbootstrap"],
+    hiddenimports=["tkinterweb", "ttkbootstrap", "pystray", "pystray._win32"],
     excludes=["PySide6", "PyQt5", "PyQt6"],
     noarchive=False,
 )

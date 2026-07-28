@@ -5,18 +5,62 @@
 ## [Unreleased]
 
 <!-- AUTO GENERATED START -->
-更新日期：2026-07-26
+更新日期：2026-07-28
 
 ### 待发布变更摘要
 
-- 项目结构或维护资料
+- 内部接口或业务服务
+- 桌面端功能或界面
+- 工程化、依赖或交付链路
+- 自动化测试
 
 ### 涉及文件
 
-- 当前无待发布的业务相关变更。
+- `assets/app-icon.png`
+- `assets/app.ico`
+- `launch_desktop.ps1`
+- `main.py`
+- `packaging/app_version.py`
+- `packaging/installer.iss`
+- `packaging/ledger_app.spec`
+- `packaging/version_info.txt`
+- `requirements.txt`
+- `scripts/build_release.ps1`
+- `src/models/ai_contract_reviewer.py`
+- `src/services/credential_store.py`
+- `src/services/tray_controller.py`
+- `src/services/windows_integration.py`
+- `src/views/attachment_preview.py`
+- `src/views/contract_change_view.py`
+- `src/views/contract_master_view.py`
+- `src/views/contract_selector.py`
+- `src/views/contract_settlement_view.py`
+- `src/views/contract_supplement_view.py`
+- `src/views/main_window.py`
+- `src/views/settings_view.py`
+- `tests/test_ai_contract_reviewer.py`
+- `tests/test_attachment_preview.py`
+- `tests/test_contract_master_db.py`
+- `tests/test_contract_supplement_db.py`
+- `tests/test_windows_integration.py`
 
 发布时请将本区内容人工整理到对应版本标题下；该动作不由脚本自动完成。
 <!-- AUTO GENERATED END -->
+
+## [1.3.1] - 2026-07-28
+
+状态：待发布构建验证。
+
+### 新增
+
+- Windows 单实例唤醒、系统托盘和新的应用图标资源。
+- 批量识别的保守 AI 字段修复、可编辑全屏预览与附件导入选择。
+
+### 修改
+
+- 附件预览窗口复用并适配高分辨率显示；优化合同及子台账附件预览入口。
+- 启动脚本不再终止其他 Python 进程，改为唤醒已有应用实例。
+- 统一运行、构建、安装器和 Windows 文件版本为 V1.3.1 / 1.3.1.0。
 
 ## [1.3.0] - 2026-07-26
 

@@ -17,6 +17,11 @@ EXCEL_PREVIEW_MAX_COLUMNS = 50
 # Windows double-click time is capped at 500ms.  Keep the delayed preview past
 # that window so a double-click can always cancel its preceding single-click.
 ATTACHMENT_CLICK_DELAY_MS = 600
+_OPEN_PREVIEW_DIALOGS = {}
+
+
+def normalize_preview_path(file_path):
+    return os.path.normcase(os.path.abspath(str(file_path or '')))
 
 
 def mousewheel_scroll_units(delta):
@@ -50,6 +55,29 @@ def open_attachment_with_default_application(file_path, opener=None):
     if not file_path or not os.path.isfile(file_path):
         raise FileNotFoundError(file_path or '')
     (opener or os.startfile)(file_path)
+
+
+def open_attachment_preview_dialog(parent, file_path):
+    if not file_path or not os.path.isfile(file_path):
+        raise FileNotFoundError(file_path or '')
+    registry_key = normalize_preview_path(file_path)
+    existing = _OPEN_PREVIEW_DIALOGS.get(registry_key)
+    if existing and existing.exists():
+        existing.focus()
+        return existing
+    dialog = AttachmentPreviewDialog(parent, file_path)
+    _OPEN_PREVIEW_DIALOGS[registry_key] = dialog
+    return dialog
+
+
+def close_attachment_preview_dialog(file_path):
+    registry_key = normalize_preview_path(file_path)
+    existing = _OPEN_PREVIEW_DIALOGS.get(registry_key)
+    if existing and existing.exists():
+        existing.close()
+        return True
+    _OPEN_PREVIEW_DIALOGS.pop(registry_key, None)
+    return False
 
 
 class AttachmentClickPreviewController:
@@ -119,6 +147,7 @@ class AttachmentLinkPreviewController:
             messagebox.showerror('错误', f'附件文件不存在：\n{path}', parent=self.parent)
             return 'break'
         try:
+            close_attachment_preview_dialog(path)
             open_attachment_with_default_application(path)
         except Exception as exc:
             messagebox.showerror('打开附件失败', str(exc), parent=self.parent)
@@ -139,7 +168,7 @@ class AttachmentLinkPreviewController:
             messagebox.showerror('错误', f'附件文件不存在：\n{path}', parent=self.parent)
             return
         try:
-            AttachmentPreviewDialog(self.parent, path)
+            open_attachment_preview_dialog(self.parent, path)
         except Exception as exc:
             messagebox.showerror('附件预览失败', str(exc), parent=self.parent)
 
@@ -208,18 +237,24 @@ class AttachmentPreviewDialog:
 
     def __init__(self, parent, file_path):
         self.file_path = file_path
+        self.registry_key = normalize_preview_path(file_path)
         self.preview_kind = get_attachment_preview_kind(file_path)
         self.window = tk.Toplevel(parent)
         self.window.title(f'附件预览 - {os.path.basename(file_path)}')
         self.window.transient(parent.winfo_toplevel())
-        self.window.geometry('980x720')
-        self.window.minsize(720, 500)
+        screen_width = self.window.winfo_screenwidth()
+        screen_height = self.window.winfo_screenheight()
+        preview_width = max(720, min(1080, screen_width - 80))
+        preview_height = max(620, min(1100, screen_height - 70))
+        self.window.geometry(f'{preview_width}x{preview_height}')
+        self.window.minsize(min(820, preview_width), min(700, preview_height))
         self.window.protocol('WM_DELETE_WINDOW', self.close)
 
         self.pdf_temp_dir = None
         self.pdf_page = 1
         self.pdf_page_count = 1
-        self.pdf_zoom = 100
+        # At this initial scale, a portrait A4 page fits vertically in the taller preview window.
+        self.pdf_zoom = 55
         self.pdf_image = None
         self.pdf_canvas = None
         self.pdf_page_var = tk.StringVar()
@@ -255,6 +290,19 @@ class AttachmentPreviewDialog:
         ttk.Label(self.content, text=message, foreground='#C62828', wraplength=860, justify=tk.LEFT).pack(
             anchor=tk.W, padx=12, pady=12,
         )
+
+    def exists(self):
+        try:
+            return bool(self.window.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def focus(self):
+        if not self.exists():
+            return
+        self.window.deiconify()
+        self.window.lift()
+        self.window.focus_force()
 
     def render_text(self, content):
         frame = ttk.Frame(self.content)
@@ -398,4 +446,6 @@ class AttachmentPreviewDialog:
         if self.pdf_temp_dir:
             shutil.rmtree(self.pdf_temp_dir, ignore_errors=True)
             self.pdf_temp_dir = None
+        if _OPEN_PREVIEW_DIALOGS.get(self.registry_key) is self:
+            _OPEN_PREVIEW_DIALOGS.pop(self.registry_key, None)
         self.window.destroy()

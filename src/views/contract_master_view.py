@@ -18,6 +18,7 @@ from src.models.attachment_manager import (
 from src.models.ai_contract_reviewer import (
     PROVIDER_PRESETS,
     load_ai_review_settings,
+    repair_batch_recognition_fields,
     save_ai_review_settings,
     test_ai_review_connection,
 )
@@ -44,7 +45,7 @@ from src.services.contract_deletion_service import (
 from src.views.date_picker import DatePickerEntry
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
 from src.views.attachment_preview import (
-    AttachmentClickPreviewController, AttachmentLinkPreviewController, AttachmentPreviewDialog,
+    AttachmentClickPreviewController, AttachmentLinkPreviewController, open_attachment_preview_dialog,
 )
 from src.views.contract_similarity_review import ContractSimilarityReviewDialog
 from src.views.ledger_import import (
@@ -426,7 +427,7 @@ def open_contract_review_attachment(parent, file_path):
     """Open a contract attachment in a non-modal in-system preview window."""
     if not file_path or not os.path.isfile(file_path):
         raise FileNotFoundError(file_path or '')
-    return AttachmentPreviewDialog(parent, file_path)
+    return open_attachment_preview_dialog(parent, file_path)
 
 
 def format_amount(value):
@@ -1005,9 +1006,9 @@ class ContractEntryDialog:
                 value = (
                     compose_number(prefix, registration['sequence_no'], self.number_settings.get('contract_number_use_sequence', True))
                     if registration else
-                    (getattr(self, 'original_contract_no', '') or preview_contract_number(
+                    preview_contract_number(
                         db.connect(), period, self.cost_category_combo.get() or '建安成本', self.number_settings,
-                    ))
+                    )
                 )
             except ValueError:
                 value = getattr(self, 'original_contract_no', '')
@@ -1594,7 +1595,7 @@ class BatchContractImportDialog:
         self.import_button = ttk.Button(frame, text='选择文件并导入', command=self.on_import)
         self.import_button.grid(row=1, column=1, sticky=tk.E, pady=(12, 0))
         ttk.Button(frame, text='AI复核设置', command=self.open_ai_review_settings).grid(
-            row=1, column=0, sticky=tk.W, pady=(12, 0)
+            row=2, column=0, sticky=tk.W, pady=(8, 0)
         )
 
     def open_ai_review_settings(self):
@@ -1626,6 +1627,16 @@ class BatchContractImportDialog:
                     ),
                     recognize_contract_number=load_app_settings().get('contract_number_mode') != 'system',
                 )
+                successful = [item for item in results if not item.get('error')]
+                for index, item in enumerate(successful, start=1):
+                    result_queue.put(('status', (
+                        index, len(successful), item['file_path'], '正在准备 AI 修复明显字段异常',
+                    )))
+                    item['recognized'] = repair_batch_recognition_fields(
+                        item['recognized'], item['file_path'],
+                        progress_callback=lambda stage, current=index, path=item['file_path']:
+                        result_queue.put(('status', (current, len(successful), path, stage))),
+                    )
                 result_queue.put(('success', results))
             except Exception as exc:
                 result_queue.put(('error', str(exc)))
@@ -1658,15 +1669,17 @@ class BatchContractImportDialog:
         BatchRecognitionPreviewDialog(
             self.window,
             recognition_results,
-            on_confirm=lambda selected: self.complete_import(selected, period_id),
+            on_confirm=lambda selected, include_attachments: self.complete_import(
+                selected, period_id, include_attachments,
+            ),
             on_close=lambda: self.window.grab_set(),
         )
 
-    def complete_import(self, selected_results, period_id):
+    def complete_import(self, selected_results, period_id, include_attachments):
         if not selected_results:
             messagebox.showwarning('提示', '请至少勾选一份识别成功的合同后再导入', parent=self.window)
             return
-        imported, failed = self.on_imported(selected_results, period_id)
+        imported, failed = self.on_imported(selected_results, period_id, include_attachments)
         self.show_import_result(imported, failed)
 
     def show_import_result(self, imported, failed):
@@ -1693,7 +1706,10 @@ def batch_recognition_preview_row(result):
         'party_b': str(recognized.get('contract_party_b') or '未识别'),
         'sign_date': str(recognized.get('sign_date') or '未识别'),
         'amount': format_amount(recognized.get('contract_amount_origin')) if recognized.get('contract_amount_origin') else '未识别',
-        'status': status,
+        'start_date': str(recognized.get('start_date') or '未识别'),
+        'end_date': str(recognized.get('end_date') or '未识别'),
+        'payment_method': str(recognized.get('payment_method_desc') or '未识别'),
+        'status': status + (f"；{recognized.get('_batch_ai_repair_status')}" if recognized.get('_batch_ai_repair_status') else ''),
         'selectable': not error,
     }
 
@@ -1711,47 +1727,67 @@ class BatchRecognitionPreviewDialog:
         self.results = list(recognition_results)
         self.on_confirm = on_confirm
         self.on_close = on_close
+        self.attachment_preview = None
         self.selected_indexes = {
             index for index, result in enumerate(self.results) if not result.get('error')
         }
         self.window = tk.Toplevel(parent)
         self.window.title('批量识别结果确认')
         self.window.transient(parent.winfo_toplevel())
-        self.window.geometry('1180x560')
-        self.window.minsize(900, 420)
+        self.window.geometry('1280x720')
+        self.window.minsize(980, 560)
         self.window.protocol('WM_DELETE_WINDOW', self.close)
         self.window.grab_set()
+        try:
+            self.window.state('zoomed')
+        except tk.TclError:
+            pass
 
+        self.window.columnconfigure(0, weight=1)
+        self.window.rowconfigure(0, weight=1)
         frame = ttk.Frame(self.window, padding=12)
-        frame.pack(fill=tk.BOTH, expand=True)
+        frame.grid(row=0, column=0, sticky=tk.NSEW)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
         self.summary_var = tk.StringVar()
         ttk.Label(
             frame, text='请核对识别结果。默认导入全部识别成功的合同；取消勾选的条目不会导入。',
             foreground='#6C6C70',
-        ).pack(anchor=tk.W, pady=(0, 8))
+        ).grid(row=0, column=0, sticky=tk.W, pady=(0, 8))
+        ttk.Label(
+            frame, text='可双击任意字段进行手动修正。', foreground='#007AFF',
+        ).grid(row=0, column=0, sticky=tk.E, pady=(0, 8))
 
         table_frame = ttk.Frame(frame)
-        table_frame.pack(fill=tk.BOTH, expand=True)
-        columns = ('selected', 'file_name', 'contract_no', 'contract_name', 'party_a', 'party_b', 'sign_date', 'amount', 'status')
+        table_frame.grid(row=2, column=0, sticky=tk.NSEW)
+        table_frame.columnconfigure(0, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+        columns = (
+            'selected', 'file_name', 'contract_no', 'contract_name', 'party_a', 'party_b',
+            'sign_date', 'start_date', 'end_date', 'amount', 'payment_method', 'status',
+        )
         self.tree = ttk.Treeview(table_frame, columns=columns, show='headings', selectmode='browse')
         headers = {
             'selected': '导入', 'file_name': '文件名', 'contract_no': '合同编号', 'contract_name': '合同名称',
-            'party_a': '甲方单位', 'party_b': '乙方单位', 'sign_date': '签约日期', 'amount': '原始金额', 'status': '识别状态',
+            'party_a': '甲方单位', 'party_b': '乙方单位', 'sign_date': '签约日期', 'start_date': '履约开始',
+            'end_date': '履约结束', 'amount': '原始金额', 'payment_method': '付款方式', 'status': '识别状态',
         }
         widths = {
             'selected': 58, 'file_name': 190, 'contract_no': 150, 'contract_name': 280,
-            'party_a': 180, 'party_b': 180, 'sign_date': 102, 'amount': 120, 'status': 240,
+            'party_a': 180, 'party_b': 180, 'sign_date': 102, 'start_date': 102, 'end_date': 102,
+            'amount': 120, 'payment_method': 300, 'status': 300,
         }
         for column in columns:
             self.tree.heading(column, text=headers[column])
             self.tree.column(column, width=widths[column], stretch=False, anchor=tk.CENTER if column in {'selected', 'sign_date', 'amount'} else tk.W)
-        self.tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.tree.grid(row=0, column=0, sticky=tk.NSEW)
         vertical = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        vertical.pack(side=tk.RIGHT, fill=tk.Y)
+        vertical.grid(row=0, column=1, sticky=tk.NS)
         horizontal = ttk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
-        horizontal.pack(side=tk.BOTTOM, fill=tk.X)
+        horizontal.grid(row=1, column=0, sticky=tk.EW)
         self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
         self.tree.bind('<Button-1>', self.on_checkbox_click, add='+')
+        self.tree.bind('<Double-1>', self.begin_cell_edit, add='+')
         install_treeview_cell_tooltips(self.tree)
 
         for index, result in enumerate(self.results):
@@ -1760,7 +1796,8 @@ class BatchRecognitionPreviewDialog:
                 '', tk.END, iid=str(index),
                 values=(
                     '☑' if row['selectable'] else '—', row['file_name'], row['contract_no'], row['contract_name'],
-                    row['party_a'], row['party_b'], row['sign_date'], row['amount'], row['status'],
+                    row['party_a'], row['party_b'], row['sign_date'], row['start_date'], row['end_date'],
+                    row['amount'], row['payment_method'], row['status'],
                 ),
                 tags=('failed',) if not row['selectable'] else ('risk',) if row['status'] == '需人工复核' else (),
             )
@@ -1768,14 +1805,101 @@ class BatchRecognitionPreviewDialog:
         self.tree.tag_configure('risk', foreground='#C62828')
 
         actions = ttk.Frame(frame)
-        actions.pack(fill=tk.X, pady=(10, 0))
+        actions.grid(row=1, column=0, sticky=tk.EW, pady=(0, 10))
+        self.include_attachments_var = tk.BooleanVar(value=True)
+        TickCheckbutton(
+            actions, text='合同附件一并导入', variable=self.include_attachments_var,
+        ).pack(side=tk.LEFT, padx=(0, 14))
         ttk.Label(actions, textvariable=self.summary_var).pack(side=tk.LEFT)
+        ttk.Button(actions, text='点击预览附件', command=self.open_selected_attachment_preview).pack(
+            side=tk.RIGHT, padx=(6, 0),
+        )
+        self.maximize_button = ttk.Button(actions, text='最大化/还原', command=self.toggle_maximize)
+        self.maximize_button.pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(actions, text='全选', command=lambda: self.set_all(True)).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(actions, text='取消全选', command=lambda: self.set_all(False)).pack(side=tk.RIGHT)
         ttk.Button(actions, text='取消', command=self.close).pack(side=tk.RIGHT, padx=(18, 0))
         self.import_button = ttk.Button(actions, text='导入已勾选项', command=self.confirm)
         self.import_button.pack(side=tk.RIGHT, padx=(0, 6))
         self.update_summary()
+
+    def toggle_maximize(self):
+        try:
+            if self.window.state() == 'zoomed':
+                self.window.state('normal')
+                self.maximize_button.configure(text='最大化窗口')
+            else:
+                self.window.state('zoomed')
+                self.maximize_button.configure(text='还原窗口')
+        except tk.TclError:
+            return
+
+    def open_selected_attachment_preview(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showwarning('提示', '请先选择一条合同后再预览附件', parent=self.window)
+            return
+        item_id = selected[0]
+        file_path = str(self.results[int(item_id)].get('file_path') or '')
+        if not file_path or not os.path.isfile(file_path):
+            messagebox.showerror('附件预览失败', f'附件文件不存在：\n{file_path}', parent=self.window)
+            return
+        try:
+            self.attachment_preview = open_attachment_preview_dialog(self.window, file_path)
+        except Exception as exc:
+            messagebox.showerror('附件预览失败', str(exc), parent=self.window)
+
+    def begin_cell_edit(self, event):
+        if self.tree.identify_region(event.x, event.y) != 'cell':
+            return
+        item_id = self.tree.identify_row(event.y)
+        column_token = self.tree.identify_column(event.x)
+        if not item_id or not column_token:
+            return
+        column_index = int(column_token[1:]) - 1
+        column = self.tree['columns'][column_index]
+        field_by_column = {
+            'contract_no': 'contract_no', 'contract_name': 'contract_name',
+            'party_a': 'contract_party_a', 'party_b': 'contract_party_b',
+            'sign_date': 'sign_date', 'start_date': 'start_date', 'end_date': 'end_date',
+            'amount': 'contract_amount_origin', 'payment_method': 'payment_method_desc',
+        }
+        field = field_by_column.get(column)
+        index = int(item_id)
+        if not field or self.results[index].get('error'):
+            return
+        bounds = self.tree.bbox(item_id, column)
+        if not bounds:
+            return
+        value = str(self.results[index].get('recognized', {}).get(field) or '')
+        editor = tk.Entry(
+            self.tree,
+            background='#FFFFFF', foreground='#1C1C1E', insertbackground='#1C1C1E',
+            selectbackground='#007AFF', selectforeground='#FFFFFF', relief=tk.SOLID, borderwidth=1,
+        )
+        editor.insert(0, value)
+        editor.select_range(0, tk.END)
+        editor.place(x=bounds[0], y=bounds[1], width=bounds[2] + 1, height=bounds[3] + 1)
+        editor.lift()
+        editor.focus_set()
+
+        def save_edit(_event=None):
+            if not editor.winfo_exists():
+                return 'break'
+            new_value = editor.get().strip()
+            editor.destroy()
+            self.results[index].setdefault('recognized', {})[field] = new_value
+            self.tree.set(item_id, column, format_amount(new_value) if field == 'contract_amount_origin' and new_value else (new_value or '未识别'))
+            return 'break'
+
+        def cancel_edit(_event=None):
+            if editor.winfo_exists():
+                editor.destroy()
+            return 'break'
+
+        editor.bind('<Return>', save_edit)
+        editor.bind('<FocusOut>', save_edit)
+        editor.bind('<Escape>', cancel_edit)
 
     def on_checkbox_click(self, event):
         if self.tree.identify_region(event.x, event.y) != 'cell' or self.tree.identify_column(event.x) != '#1':
@@ -1814,9 +1938,11 @@ class BatchRecognitionPreviewDialog:
             messagebox.showwarning('提示', '请至少勾选一份识别成功的合同后再导入', parent=self.window)
             return
         self.close()
-        self.on_confirm(selected)
+        self.on_confirm(selected, self.include_attachments_var.get())
 
     def close(self):
+        if self.attachment_preview and self.attachment_preview.window.winfo_exists():
+            self.attachment_preview.close()
         if self.window.winfo_exists():
             self.window.destroy()
         if self.on_close:
@@ -1883,8 +2009,8 @@ class ContractMasterView:
         )
         self.columns = ('selected',) + self.contract_columns
         self.headers = (
-            '选择', 'ID', '合同编号', '合同名称', '乙方单位', '项目分期', '成本科目归属', '签约日期', '签约金额(万元)',
-            '纳入成本金额(万元)', '动态金额(万元)', '履约状态', '创建时间', '更新时间', '提示',
+            '选择', 'ID', '合同编号', '合同名称', '乙方单位', '项目分期', '成本科目归属', '签约日期', '签约金额(元)',
+            '纳入成本金额(元)', '动态金额(元)', '履约状态', '创建时间', '更新时间', '提示',
         )
         self.tree = ttk.Treeview(list_frame, columns=self.columns, show='headings', height=12, style='Contract.Treeview')
         for col, header in zip(self.columns, self.headers):
@@ -2090,9 +2216,9 @@ class ContractMasterView:
         for row in rows:
             checked = '☑' if row['contract_id'] in self.checked_contract_ids else '☐'
             list_row = dict(row)
-            list_row['contract_amount_origin'] = format_amount_wan(row['contract_amount_origin'])
-            list_row['contract_amount_cost_included'] = format_amount_wan(row['contract_amount_cost_included'])
-            list_row['contract_amount_dynamic'] = format_amount_wan(row['contract_amount_dynamic'])
+            list_row['contract_amount_origin'] = format_amount(row['contract_amount_origin'])
+            list_row['contract_amount_cost_included'] = format_amount(row['contract_amount_cost_included'])
+            list_row['contract_amount_dynamic'] = format_amount(row['contract_amount_dynamic'])
             list_row['review_marker'] = '!' if (
                 row['ocr_review_status'] == 0 and row['recognition_risk_summary']
             ) else ''
@@ -2546,7 +2672,7 @@ class ContractMasterView:
             recognize_contract_number=load_app_settings().get('contract_number_mode') != 'system',
         ), period_id)
 
-    def import_recognized_results(self, recognition_results, period_id):
+    def import_recognized_results(self, recognition_results, period_id, include_attachments=True):
         imported = 0
         failed = []
         pending = []
@@ -2596,6 +2722,7 @@ class ContractMasterView:
             try:
                 self.create_contract_from_recognition(
                     item['file_path'], item['recognized'], period_id, prepared_row=item['row'],
+                    include_attachment=include_attachments,
                 )
                 imported += 1
             except Exception as exc:
@@ -2603,7 +2730,9 @@ class ContractMasterView:
         self.refresh()
         return imported, failed
 
-    def create_contract_from_recognition(self, file_path, recognized, period_id, prepared_row=None):
+    def create_contract_from_recognition(
+        self, file_path, recognized, period_id, prepared_row=None, include_attachment=True,
+    ):
         row = dict(prepared_row or recognized_to_contract_row(recognized, fallback_name=file_path))
         app_settings = load_app_settings()
         confidence = float(row.get('recognition_confidence') or 0)
@@ -2664,16 +2793,17 @@ class ContractMasterView:
                 period_id,
             ),
             )
-        attachment = create_attachment_record(
-            file_path,
-            related_table='contract_master',
-            related_id=contract_id,
-            description='批量识别导入合同附件',
-        )
-        db.execute_write(
-            'UPDATE contract_master SET file_id = ? WHERE contract_id = ?',
-            (str(attachment['attachment_id']), contract_id),
-        )
+        if include_attachment:
+            attachment = create_attachment_record(
+                file_path,
+                related_table='contract_master',
+                related_id=contract_id,
+                description='批量识别导入合同附件',
+            )
+            db.execute_write(
+                'UPDATE contract_master SET file_id = ? WHERE contract_id = ?',
+                (str(attachment['attachment_id']), contract_id),
+            )
         db.refresh_contract_rollups(contract_id)
         return contract_id
 

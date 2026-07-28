@@ -21,6 +21,7 @@ from src.views.contract_master_view import (
     dangerous_delete_countdown_message,
     get_attachment_file_type_icon_key,
     get_attachment_file_type_style,
+    format_amount,
     parse_contract_amount_origin,
     parse_project_period_id,
     format_amount_wan,
@@ -281,6 +282,50 @@ class ContractMasterDbTest(unittest.TestCase):
 
 
 class ContractMasterViewLogicTest(unittest.TestCase):
+    def test_history_manual_number_shows_system_preview_in_edit_dialog(self):
+        class FakeEntry:
+            def __init__(self):
+                self.value = ''
+            def configure(self, **_kwargs):
+                pass
+            def delete(self, *_args):
+                self.value = ''
+            def insert(self, _index, value):
+                self.value = value
+
+        dialog = ContractEntryDialog.__new__(ContractEntryDialog)
+        dialog.system_number_mode = True
+        dialog.contract_id = 42
+        dialog.original_contract_no = '1111'
+        dialog.number_settings = {
+            'contract_number_use_project': True,
+            'contract_number_use_period': True,
+            'contract_number_use_cost': True,
+            'contract_number_use_custom1': False,
+            'contract_number_use_custom2': False,
+            'contract_number_use_sequence': True,
+            'cost_category_codes': {
+                '土地成本': 'TD', '建安成本': 'JA', '管理费用': 'GL', '营销费用': 'YX', '财务费用': 'CW',
+            },
+        }
+        dialog.period_combo = MagicMock()
+        dialog.cross_var = MagicMock()
+        dialog.cross_var.get.return_value = '否'
+        dialog.cross_project_combo = MagicMock()
+        dialog.cost_category_combo = MagicMock()
+        dialog.cost_category_combo.get.return_value = '建安成本'
+        number_entry = FakeEntry()
+        dialog.fields = {'合同编号': number_entry}
+        dialog.field_vars = {}
+        with patch('src.views.contract_master_view.parse_project_period_id', return_value=7), \
+                patch('src.views.contract_master_view.db') as fake_db, \
+                patch('src.views.contract_master_view.number_registration', return_value=None), \
+                patch('src.views.contract_master_view.preview_contract_number', return_value='BDZZ-KQ-JA-001'):
+            fake_db.get_project_period.return_value = {'project_code': 'BDZZ', 'period_code': 'KQ'}
+            dialog.update_contract_number_preview()
+
+        self.assertEqual(number_entry.value, 'BDZZ-KQ-JA-001')
+
     def test_batch_preview_rows_default_to_importable_only_for_successful_recognition(self):
         success = {
             'file_path': 'C:/contracts/合同A.pdf',
@@ -297,6 +342,21 @@ class ContractMasterViewLogicTest(unittest.TestCase):
         self.assertFalse(failed_row['selectable'])
         self.assertIn('OCR 失败', failed_row['status'])
 
+    def test_batch_preview_row_exposes_editable_schedule_and_payment_fields(self):
+        row = batch_recognition_preview_row({
+            'file_path': 'C:/contracts/合同A.pdf',
+            'recognized': {
+                'start_date': '2026-07-01', 'end_date': '2026-12-31',
+                'payment_method_desc': '按月支付', '_batch_ai_repair_status': '已修正：合同名称',
+            },
+            'error': '',
+        })
+
+        self.assertEqual(row['start_date'], '2026-07-01')
+        self.assertEqual(row['end_date'], '2026-12-31')
+        self.assertEqual(row['payment_method'], '按月支付')
+        self.assertIn('已修正：合同名称', row['status'])
+
     def test_batch_preview_import_uses_only_checked_successful_results(self):
         results = [
             {'file_path': 'a.pdf', 'recognized': {'contract_name': 'A'}, 'error': ''},
@@ -307,6 +367,26 @@ class ContractMasterViewLogicTest(unittest.TestCase):
         selected = selected_batch_recognition_results(results, {1, 2})
 
         self.assertEqual(selected, [results[1]])
+
+    def test_batch_import_can_skip_contract_attachment_when_option_is_off(self):
+        view = ContractMasterView.__new__(ContractMasterView)
+        fake_db = MagicMock()
+        fake_db.find_contracts_by_name.return_value = []
+        fake_db.execute_write.return_value = 42
+        recognized = {
+            'contract_name': '不含附件合同', 'contract_party_a': '甲方公司', 'contract_party_b': '乙方公司',
+            'sign_date': '2026-07-28', 'contract_amount_origin': '1000',
+        }
+        with patch('src.views.contract_master_view.db', fake_db), \
+                patch('src.views.contract_master_view.load_app_settings', return_value={
+                    'require_manual_ocr_review': False, 'warn_low_confidence': False,
+                }), patch('src.views.contract_master_view.create_attachment_record') as create_attachment:
+            view.create_contract_from_recognition(
+                'C:/contracts/no-attachment.pdf', recognized, 7, include_attachment=False,
+            )
+
+        create_attachment.assert_not_called()
+        fake_db.refresh_contract_rollups.assert_called_once_with(42)
 
     def test_in_system_review_attachment_rejects_missing_files_before_opening_dialog(self):
         with self.assertRaises(FileNotFoundError):
@@ -450,9 +530,9 @@ class ContractMasterViewLogicTest(unittest.TestCase):
         self.assertEqual(resolve_batch_contract_no({}), '识别失败，需手工填报')
         self.assertEqual(resolve_batch_contract_no({'contract_no': 'HT-001'}), 'HT-001')
 
-    def test_contract_list_amount_uses_wan_with_two_decimals(self):
-        self.assertEqual(format_amount_wan(619538027.62), '61,953.80')
-        self.assertEqual(format_amount_wan(0), '0.00')
+    def test_contract_list_amount_uses_yuan_with_two_decimals(self):
+        self.assertEqual(format_amount(619538027.62), '619,538,027.62')
+        self.assertEqual(format_amount(0), '0.00')
 
     def test_sign_date_is_required_and_must_be_iso_date(self):
         self.assertEqual(validate_required_sign_date('2026-07-11'), '2026-07-11')

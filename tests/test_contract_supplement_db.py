@@ -12,6 +12,7 @@ if PROJECT_ROOT not in sys.path:
 from src.models.db_manager import DatabaseManager
 from src.views.contract_selector import filter_contract_options
 from src.views.contract_supplement_view import (
+    build_supplement_defaults,
     delete_contract_supplement,
     get_contract_supplement_detail,
     get_contract_supplements,
@@ -307,6 +308,15 @@ class ContractSupplementDbTest(unittest.TestCase):
 
 
 class ContractSupplementLogicTest(unittest.TestCase):
+    def test_selected_contract_generates_two_digit_supplement_number_and_name(self):
+        defaults = build_supplement_defaults('HT-2026-01', '示例合同', 1)
+        self.assertEqual(defaults['supplement_no'], 'HT-2026-01-B01')
+        self.assertEqual(defaults['supplement_name'], '示例合同补充协议')
+        self.assertEqual(defaults['name_suffix_start'], len('示例合同'))
+
+        next_defaults = build_supplement_defaults('HT-2026-01', '示例合同', 12)
+        self.assertEqual(next_defaults['supplement_no'], 'HT-2026-01-B12')
+
     def test_recognized_fields_map_to_supplement_source_fields(self):
         values = recognized_supplement_field_values(
             {
