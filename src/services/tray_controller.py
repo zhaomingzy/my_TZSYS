@@ -15,14 +15,22 @@ class TrayController:
         self._icon = None
         self._exiting = False
 
-    def start(self) -> None:
+    def start(self) -> bool:
         if self._icon is not None:
-            return
+            return True
 
-        from PIL import Image
-        import pystray
+        try:
+            from PIL import Image
+            import pystray
+        except ImportError:
+            # Source environments may not have the optional tray dependency
+            # installed yet.  The desktop application must remain usable.
+            return False
 
-        image = Image.open(self.icon_path).convert("RGBA")
+        try:
+            image = Image.open(self.icon_path).convert("RGBA")
+        except OSError:
+            return False
         menu = pystray.Menu(
             # Windows invokes the default menu item when the tray icon is double-clicked.
             pystray.MenuItem("显示主窗口", self._on_show, default=True),
@@ -30,6 +38,7 @@ class TrayController:
         )
         self._icon = pystray.Icon("local-cost-ledger", image, self.app_name, menu)
         self._icon.run_detached()
+        return True
 
     def hide_window(self) -> None:
         if not self._exiting:

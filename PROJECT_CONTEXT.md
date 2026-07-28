@@ -42,11 +42,11 @@
 <!-- AUTO GENERATED START -->
 以下信息由工具生成，帮助 AI 判断当前代码基线；业务判断以人工维护章节为准。
 
-- 当前 Git 基线：`cb82fd2`
+- 当前 Git 基线：`7619070`
 - Python 源文件：100 个
 - 数据表：14 张（来自 `db_schema.sql`）
-- 待提交业务相关文件：0 个
+- 待提交业务相关文件：1 个
 
 最近变更摘要：
-- 当前未检测到业务相关变更。
+- `src/services/tray_controller.py`
 <!-- AUTO GENERATED END -->
