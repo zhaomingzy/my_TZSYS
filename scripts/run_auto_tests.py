@@ -51,7 +51,7 @@ def run_stage(stage: Stage) -> StageResult:
     return StageResult(stage.name, stage.command, completed.returncode, elapsed)
 
 
-def build_stages(skip_seed: bool) -> list[Stage]:
+def build_stages(skip_seed: bool, include_user_workflow: bool) -> list[Stage]:
     python = sys.executable
     stages = [
         Stage("database validation", [python, "scripts/validate_database.py"]),
@@ -68,6 +68,10 @@ def build_stages(skip_seed: bool) -> list[Stage]:
             ),
         ]
     )
+    if include_user_workflow:
+        stages.append(
+            Stage("user workflow tests", [python, "scripts/run_user_workflow_tests.py"])
+        )
     return stages
 
 
@@ -85,10 +89,18 @@ def main() -> int:
         action="store_true",
         help="Do not refresh deterministic demo data before running tests.",
     )
+    parser.add_argument(
+        "--user-workflow",
+        action="store_true",
+        help="Run the isolated Windows desktop user-workflow suite after fast checks.",
+    )
     args = parser.parse_args()
 
     results: list[StageResult] = []
-    for stage in build_stages(skip_seed=args.skip_seed):
+    for stage in build_stages(
+        skip_seed=args.skip_seed,
+        include_user_workflow=args.user_workflow,
+    ):
         result = run_stage(stage)
         results.append(result)
         if not result.ok:

@@ -17,6 +17,7 @@ from src.models.attachment_manager import (
     list_attachments,
 )
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.models.contract_change_recognizer import recognize_change_file
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
@@ -416,7 +417,7 @@ class ContractChangeEntryDialog:
         self.existing_attachment_path = ''
         configure_change_field_styles()
 
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('修改变更签证' if change_id else '新建变更签证')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()

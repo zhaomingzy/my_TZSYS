@@ -47,10 +47,6 @@ class ContractDeletionServiceTest(unittest.TestCase):
         ), path
 
     def test_cascade_deletion_removes_all_dependencies_and_unshared_files(self):
-        non_cross_id = self.db.execute_write(
-            'INSERT INTO contract_non_cross (contract_id, project_period_id) VALUES (?, ?)',
-            (self.contract_id, self.period_id),
-        )
         cross_master_id = self.db.execute_write(
             '''INSERT INTO contract_cross_master
                (contract_id, project_period_id, contract_no, contract_name)
@@ -108,7 +104,7 @@ class ContractDeletionServiceTest(unittest.TestCase):
         self.assertTrue(os.path.exists(shared_path))
         self.assertFalse(os.path.exists(unique_path))
         for table_name in (
-            'contract_master', 'contract_non_cross', 'contract_cross_master',
+            'contract_master', 'contract_cross_master',
             'contract_cross_allocation', 'contract_cross_allocation_mode',
             'contract_supplement', 'contract_change', 'contract_settlement', 'contract_payment',
         ):

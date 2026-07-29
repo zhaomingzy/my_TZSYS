@@ -10,11 +10,12 @@ from src.runtime_paths import data_path
 DATA_DIR = data_path()
 SETTINGS_PATH = data_path('app_settings.json')
 DEFAULT_SETTINGS = {
-    'config_version': 2,
+    'config_version': 3,
     'contract_recognition_enabled': True,
     'warn_low_confidence': True,
     'require_manual_ocr_review': True,
     'default_export_dir': '',
+    'window_close_action': 'ask',
     'compact_display': False,
     'contract_number_mode': 'manual',
     'contract_number_use_project': True,
@@ -42,7 +43,7 @@ def load_app_settings(settings_path=SETTINGS_PATH):
         saved = {}
     if isinstance(saved, dict):
         settings.update({key: saved[key] for key in DEFAULT_SETTINGS if key in saved})
-    settings['config_version'] = 2
+    settings['config_version'] = 3
     for key in ('contract_recognition_enabled', 'warn_low_confidence', 'require_manual_ocr_review', 'compact_display',
                 'contract_number_use_project', 'contract_number_use_period', 'contract_number_use_cost',
                 'contract_number_use_custom1', 'contract_number_use_custom2', 'contract_number_use_sequence',
@@ -53,6 +54,8 @@ def load_app_settings(settings_path=SETTINGS_PATH):
         settings['contract_number_mode'] = 'manual'
     for key in ('contract_number_custom1', 'contract_number_custom2'):
         settings[key] = str(settings[key] or '').strip().upper()
+    if settings['window_close_action'] not in ('ask', 'minimize', 'exit'):
+        settings['window_close_action'] = 'ask'
     defaults = DEFAULT_SETTINGS['cost_category_codes']
     saved_codes = settings.get('cost_category_codes')
     settings['cost_category_codes'] = {

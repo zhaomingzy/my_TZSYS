@@ -28,6 +28,7 @@ from src.models.contract_recognizer import (
     recognized_to_contract_row,
 )
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.services.app_settings import load_app_settings
 from src.services.contract_numbering import (
     allocate as allocate_number, bind as bind_number, build_prefix, compose_number,
@@ -286,7 +287,7 @@ class DangerousContractDeleteDialog:
     def __init__(self, parent, contract_count, summary, countdown_seconds=5):
         self.confirmed = False
         self.remaining = countdown_seconds
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('高风险删除确认')
         self.window.geometry('500x360')
         self.window.resizable(False, False)
@@ -538,7 +539,7 @@ def build_recognition_message(recognized, field_to_label=None):
 
 class TextReportDialog:
     def __init__(self, parent, title, recognized, field_to_label=None):
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title(title)
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
@@ -602,7 +603,7 @@ class TextReportDialog:
 class RecognitionProgressDialog:
     def __init__(self, parent):
         self.started_at = time.monotonic()
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('正在识别……')
         self.window.transient(parent.winfo_toplevel())
         self.window.resizable(False, False)
@@ -638,7 +639,7 @@ class RecognitionProgressDialog:
 class AiReviewSettingsDialog:
     def __init__(self, parent):
         settings = load_ai_review_settings()
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('AI复核设置')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
@@ -775,7 +776,7 @@ class ContractEntryDialog:
         self.system_number_mode = self.number_settings.get('contract_number_mode') == 'system'
         configure_contract_field_styles()
 
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('修改合同台账' if contract_id else '新建合同台账')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
@@ -1577,7 +1578,7 @@ class ContractEntryDialog:
 class BatchContractImportDialog:
     def __init__(self, parent, on_imported):
         self.on_imported = on_imported
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('批量识别导入合同')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
@@ -1731,7 +1732,7 @@ class BatchRecognitionPreviewDialog:
         self.selected_indexes = {
             index for index, result in enumerate(self.results) if not result.get('error')
         }
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('批量识别结果确认')
         self.window.transient(parent.winfo_toplevel())
         self.window.geometry('1280x720')

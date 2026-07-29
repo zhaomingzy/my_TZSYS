@@ -58,6 +58,7 @@ packaging/vendor/
 .pytest_cache/
 .coverage
 htmlcov/
+test_artifacts/
 
 # Packaging
 packaging/vendor/

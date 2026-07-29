@@ -248,6 +248,7 @@ class DatabaseManager:
         self._ensure_contract_recognition_risk_summary_column(conn)
         self._ensure_contract_change_type_column(conn)
         self._normalize_contract_change_effective_status(conn)
+        self._remove_obsolete_non_cross_table(conn)
 
         with open(SCHEMA_PATH, 'r', encoding='utf-8') as schema_file:
             conn.executescript(schema_file.read())
@@ -260,6 +261,14 @@ class DatabaseManager:
         conn.commit()
         self._initialized = True
         self._remove_unshared_attachment_files(deleted_attachment_paths)
+
+    def _remove_obsolete_non_cross_table(self, conn):
+        """Remove the retired non-cross ledger projection from existing local databases."""
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contract_non_cross'"
+        ).fetchone()
+        if exists:
+            conn.execute('DROP TABLE contract_non_cross')
 
     def _ensure_virtual_cross_period_column(self, conn):
         table_exists = conn.execute(
@@ -1515,27 +1524,6 @@ class DatabaseManager:
         paid_amount,
         dynamic_amount,
     ):
-        if self.table_exists('contract_non_cross'):
-            self.execute_write(
-                '''
-                UPDATE contract_non_cross
-                SET supplement_amount = ?,
-                    change_amount = ?,
-                    calculated_settlement_amount = ?,
-                    calculated_confirmed_output_amount = ?,
-                    calculated_paid_amount = ?,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE contract_id = ?
-                ''',
-                (
-                    supplement_amount,
-                    change_amount,
-                    settlement_amount,
-                    output_amount,
-                    paid_amount,
-                    contract_id,
-                ),
-            )
         if self.table_exists('contract_cross_master'):
             self.execute_write(
                 '''

@@ -2,7 +2,6 @@
 
 
 MIGRATABLE_TABLES = (
-    ('contract_non_cross', 'non_cross_id', None, '非跨期合同主档'),
     ('contract_supplement', 'supplement_id', 'supplement_no', '补充合同'),
     ('contract_change', 'change_id', 'change_no', '变更签证'),
     ('contract_settlement', 'settlement_id', 'settlement_no', '结算台账'),

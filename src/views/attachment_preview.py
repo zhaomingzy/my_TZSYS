@@ -10,6 +10,7 @@ from openpyxl import load_workbook
 from PIL import Image, ImageTk
 
 from src.models.contract_recognizer import find_executable, get_pdf_page_count, render_pdf_pages
+from src.views.dialog_positioning import create_centered_toplevel
 
 
 EXCEL_PREVIEW_MAX_ROWS = 500
@@ -239,7 +240,7 @@ class AttachmentPreviewDialog:
         self.file_path = file_path
         self.registry_key = normalize_preview_path(file_path)
         self.preview_kind = get_attachment_preview_kind(file_path)
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title(f'附件预览 - {os.path.basename(file_path)}')
         self.window.transient(parent.winfo_toplevel())
         screen_width = self.window.winfo_screenwidth()

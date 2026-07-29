@@ -126,6 +126,13 @@ class ContractDialog(QDialog):
         if contract_id:
             self._load()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.parentWidget() is not None:
+            frame = self.frameGeometry()
+            frame.moveCenter(self.parentWidget().frameGeometry().center())
+            self.move(frame.topLeft())
+
     def _build(self):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel('合同录入信息', objectName='pageTitle'))
@@ -303,11 +310,11 @@ class MainWindow(QMainWindow):
     def _build(self):
         root = QWidget(objectName='canvas'); self.setCentralWidget(root); layout = QHBoxLayout(root); layout.setContentsMargins(16, 16, 16, 16); layout.setSpacing(14)
         sidebar = QFrame(objectName='sidebar'); sidebar.setFixedWidth(190); side = QVBoxLayout(sidebar); side.setContentsMargins(10, 14, 10, 14); side.addWidget(QLabel('地产成本台账', objectName='appTitle')); side.addWidget(QLabel('PySide6 原型', objectName='muted')); side.addSpacing(10); side.addWidget(QLabel('工作空间', objectName='sidebarCaption'))
-        self.nav = []; names = [('数据概览', 'dashboard'), ('合同台账', 'contracts'), ('项目分期', 'period'), ('非跨期台账', 'noncross'), ('跨期台账', 'cross'), ('补充合同', 'supplement'), ('变更签证', 'change'), ('结算台账', 'settlement'), ('产值付款', 'payment'), ('导出中心', 'export')]
+        self.nav = []; names = [('数据概览', 'dashboard'), ('合同台账', 'contracts'), ('项目分期', 'period'), ('跨期台账', 'cross'), ('补充合同', 'supplement'), ('变更签证', 'change'), ('结算台账', 'settlement'), ('产值付款', 'payment'), ('导出中心', 'export')]
         side.addSpacing(12)
         icons = {
             'dashboard': QStyle.SP_ComputerIcon, 'contracts': QStyle.SP_FileIcon,
-            'period': QStyle.SP_DirIcon, 'noncross': QStyle.SP_DialogApplyButton,
+            'period': QStyle.SP_DirIcon,
             'cross': QStyle.SP_BrowserReload, 'supplement': QStyle.SP_FileDialogNewFolder,
             'change': QStyle.SP_BrowserStop, 'settlement': QStyle.SP_DialogSaveButton,
             'payment': QStyle.SP_DialogYesButton, 'export': QStyle.SP_DialogOpenButton,

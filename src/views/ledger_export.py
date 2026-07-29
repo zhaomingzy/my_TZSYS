@@ -16,6 +16,7 @@ from openpyxl.utils import get_column_letter
 from src.models.attachment_manager import list_attachments
 from src.services.app_settings import load_app_settings
 from src.views.date_picker import DatePickerEntry
+from src.views.dialog_positioning import create_centered_toplevel
 from src.views.ui_theme import TickCheckbutton
 
 
@@ -66,7 +67,7 @@ class LedgerFilterDialog:
         self.on_apply = on_apply
         self.extra_filters = tuple(extra_filters)
         self.multi_filters = tuple(multi_filters)
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('条件筛选')
         if multi_filters:
             self.window.geometry('720x560')

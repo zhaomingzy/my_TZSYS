@@ -251,7 +251,6 @@ def polish_existing_manual_data(conn: sqlite3.Connection) -> None:
         (period_id, contract_id),
     )
 
-    conn.execute("DELETE FROM contract_non_cross WHERE contract_id = ?", (contract_id,))
     cross_master = conn.execute(
         "SELECT cross_master_id FROM contract_cross_master WHERE contract_id = ?",
         (contract_id,),
@@ -565,7 +564,6 @@ def main() -> None:
     demo_contract_ids = list(contract_ids.values())
     clear_previous_demo_children(conn, demo_contract_ids, list(files.values()))
     for table in [
-        "contract_non_cross",
         "contract_cross_master",
         "contract_supplement",
         "contract_change",
@@ -612,12 +610,6 @@ def main() -> None:
                 """,
                 [(cross_master_id,) + allocation for allocation in allocations],
             )
-        else:
-            conn.execute(
-                "INSERT INTO contract_non_cross (contract_id, project_period_id) VALUES (?, ?)",
-                (contract_id, row["project_period_id"]),
-            )
-
     supplement_rows = [
         ("JN-HY-YQ-SG-001", "JN-HY-YQ-BC-001", "一期售楼处精装修深化补充协议", 1, 650000.00, "2026-04-08", "2026-04-15", 1, "补充范围纳入总包动态金额。"),
         ("JN-HY-YQ-SG-001", "JN-HY-YQ-BC-002", "临设迁改配合协议", 2, 120000.00, "2026-05-10", "2026-05-12", 0, "费用单独列支，不调整原合同金额。"),

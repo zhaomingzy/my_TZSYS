@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
+from src.views.dialog_positioning import create_centered_toplevel
 
 
 UNMAPPED = '（不导入）'
@@ -266,7 +267,7 @@ class LedgerImportDialog:
         self.headers = []
         self.rows = []
         self.mapping_vars = {}
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title(f'{title} - 台账导入')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()

@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 from src.services.contract_numbering import normalize_code
 from src.services.app_settings import load_app_settings
@@ -52,7 +53,7 @@ class ProjectEntryDialog:
 
     def __init__(self, parent, on_saved, project_id=None):
         self.on_saved, self.project_id = on_saved, project_id
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('编辑项目' if project_id else '新增项目')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()
@@ -111,7 +112,7 @@ class ProjectPeriodEntryDialog:
         self.selected_project_name = None
         self.selected_project_code = None
 
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('编辑项目分期' if project_period_id else '新建项目分期')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()

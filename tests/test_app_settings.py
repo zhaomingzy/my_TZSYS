@@ -44,3 +44,9 @@ class AppSettingsTest(unittest.TestCase):
             with open(path, 'w', encoding='utf-8') as file:
                 file.write('{broken')
             self.assertEqual(load_app_settings(path), DEFAULT_SETTINGS)
+
+    def test_invalid_window_close_action_falls_back_to_ask(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'settings.json')
+            save_app_settings({'window_close_action': 'invalid'}, path)
+            self.assertEqual(load_app_settings(path)['window_close_action'], 'ask')

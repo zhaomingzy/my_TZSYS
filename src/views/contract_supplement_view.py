@@ -15,6 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
 from src.models.contract_recognizer import recognize_contract_file
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.services.contract_numbering import allocate as allocate_number, bind as bind_number, mark_deleted, next_sequence, registration as number_registration
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
@@ -479,7 +480,7 @@ class SupplementEntryDialog:
         self.auto_supplement_number = True
         configure_supplement_field_styles()
 
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('修改补充合同' if supplement_id else '新建补充合同')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()

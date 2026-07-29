@@ -78,22 +78,27 @@ class MainWindow:
             resource_path('assets', 'app-icon.png'),
             '本地成本台账系统',
         )
-        self.root.protocol('WM_DELETE_WINDOW', self.tray.request_exit)
+        self.root.protocol('WM_DELETE_WINDOW', self.tray.handle_window_close)
         self.root.bind('<Map>', self._maximize_on_restore, add='+')
         self.root.geometry('1400x800')
         self.root.minsize(1080, 620)
         apply_app_style(self.root)
         self._setup_ui()
         self.tray.start()
-        self.root.after_idle(self._maximize_window)
+        self._show_initial_window()
 
     def _maximize_window(self):
-        """Maximize the main window after Tk has finished its initial layout."""
+        """Maximize the main window while preserving platform fallbacks."""
         try:
             self.root.state('zoomed')
         except tk.TclError:
             # Keep the configured 1400x800 geometry on platforms without zoomed state.
             pass
+
+    def _show_initial_window(self):
+        """Reveal the fully initialized window directly in its maximized state."""
+        self._maximize_window()
+        self.root.deiconify()
 
     def _maximize_on_restore(self, event):
         if event.widget is self.root:

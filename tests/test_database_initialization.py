@@ -65,6 +65,32 @@ class DatabaseInitializationTest(unittest.TestCase):
         finally:
             db.close()
 
+    def test_initialization_removes_retired_non_cross_projection(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                '''CREATE TABLE contract_non_cross (
+                       non_cross_id INTEGER PRIMARY KEY,
+                       contract_id INTEGER NOT NULL,
+                       project_period_id INTEGER NOT NULL
+                   )'''
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        db = DatabaseManager(self.db_path)
+        try:
+            conn = db.connect()
+            tables = {
+                row['name'] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            self.assertNotIn('contract_non_cross', tables)
+        finally:
+            db.close()
+
     def test_existing_contract_master_is_migrated_with_nullable_settlement_required(self):
         conn = sqlite3.connect(self.db_path)
         try:

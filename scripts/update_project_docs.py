@@ -300,7 +300,7 @@ def update(staged: bool, check: bool) -> int:
         (DOCS / "08-开发规范.md", render_knowledge_status("代码、Git 与 AI 协作规范", changed), "自动维护：知识库状态"),
         (DOCS / "09-项目待办清单.md", render_knowledge_status("当前任务、优先级与后续规划", changed), "自动维护：知识库状态"),
         (DOCS / "10-项目上下文.md", render_project_context(changed, staged), "自动生成：当前工程基线"),
-        (ROOT / "PROJECT_CONTEXT.md", render_project_context(changed, staged), "自动维护区域"),
+        (DOCS / "PROJECT_CONTEXT.md", render_project_context(changed, staged), "自动维护区域"),
         (DOCS / "开发摘要.md", render_change_summary(changed), "自动生成：本次开发摘要"),
         (ensure_changelog(), render_changelog(changed), "待发布自动摘要"),
     ]

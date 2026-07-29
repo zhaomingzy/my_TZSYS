@@ -7,7 +7,7 @@
 #define LegacyV122AppName "地产成本综合台账管理系统V1.2.2"
 #define DataDirName "地产成本台账管理系统"
 #ifndef AppVersion
-  #define AppVersion "1.3.4"
+  #define AppVersion "1.3.5"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\本地成本台账系统"
@@ -21,7 +21,7 @@ AppId={{6B10B89B-CC18-49E3-9328-041B4945BC37}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName}
-VersionInfoVersion=1.3.4.0
+VersionInfoVersion=1.3.5.0
 DefaultDirName={autopf}\{#InstallDirName}
 DefaultGroupName={#InstallDirName}
 ArchitecturesAllowed=x64compatible

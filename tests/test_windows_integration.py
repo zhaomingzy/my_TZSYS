@@ -8,6 +8,7 @@ from PIL import Image
 
 from src.services.tray_controller import TrayController
 from src.services import windows_integration
+from src.views.main_window import MainWindow
 
 
 class FakeRoot:
@@ -46,6 +47,43 @@ class TrayControllerTest(unittest.TestCase):
         self.controller.hide_window()
         self.assertEqual(self.root.calls, ["withdraw"])
 
+    def test_close_asks_by_default_and_can_remember_minimize(self):
+        settings = {'window_close_action': 'ask'}
+        save_settings = Mock()
+        dialog = Mock()
+
+        def make_dialog(_root, callback):
+            dialog.callback = callback
+            return dialog
+
+        controller = TrayController(
+            self.root, 'assets/app-icon.png', '本地成本台账系统',
+            settings_loader=lambda: dict(settings), settings_saver=save_settings,
+            close_dialog_factory=make_dialog,
+        )
+        controller.handle_window_close()
+        dialog.callback('minimize', True)
+        self.assertEqual(self.root.calls, ['withdraw'])
+        save_settings.assert_called_once()
+        self.assertEqual(save_settings.call_args.args[0]['window_close_action'], 'minimize')
+
+    def test_saved_close_actions_skip_dialog(self):
+        minimize = TrayController(
+            self.root, 'assets/app-icon.png', '本地成本台账系统',
+            settings_loader=lambda: {'window_close_action': 'minimize'},
+            close_dialog_factory=Mock(),
+        )
+        minimize.handle_window_close()
+        self.assertEqual(self.root.calls, ['withdraw'])
+
+        root = FakeRoot()
+        exit_controller = TrayController(
+            root, 'assets/app-icon.png', '本地成本台账系统',
+            settings_loader=lambda: {'window_close_action': 'exit'}, close_dialog_factory=Mock(),
+        )
+        exit_controller.handle_window_close()
+        self.assertEqual(root.calls, ['destroy'])
+
     def test_tray_show_schedules_window_restore_on_tk_thread(self):
         self.controller._on_show()
         self.assertEqual(len(self.root.after_callbacks), 1)
@@ -64,6 +102,15 @@ class TrayControllerTest(unittest.TestCase):
         self.controller.request_exit()
         icon.stop.assert_called_once()
         self.assertEqual(self.root.calls, ["destroy"])
+
+
+class MainWindowStartupTest(unittest.TestCase):
+    def test_initial_window_is_maximized_before_it_is_shown(self):
+        root = FakeRoot()
+        window = MainWindow.__new__(MainWindow)
+        window.root = root
+        window._show_initial_window()
+        self.assertEqual(root.calls, [("state", "zoomed"), "deiconify"])
 
 
 class WindowsIntegrationTest(unittest.TestCase):

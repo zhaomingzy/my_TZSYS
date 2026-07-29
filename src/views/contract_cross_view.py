@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns, flash_required_fields
 
 
@@ -589,7 +590,7 @@ class TreeviewCellTooltip:
 class AllocationModeDialog:
     def __init__(self, parent, modes):
         self.result = None
-        self.dialog = tk.Toplevel(parent)
+        self.dialog = create_centered_toplevel(parent)
         self.dialog.title('分摊模式设置')
         self.dialog.transient(parent)
         self.dialog.grab_set()
@@ -628,7 +629,7 @@ class AllocationDialog:
     def __init__(self, parent, title, period_options, initial=None, origin_amount=0, modes=None):
         self.result = None
         self.period_options = period_options
-        self.dialog = tk.Toplevel(parent)
+        self.dialog = create_centered_toplevel(parent)
         self.dialog.title(title)
         self.dialog.geometry('560x460')
         self.dialog.transient(parent)
@@ -780,7 +781,7 @@ class IncompleteFieldsAllocationDialog:
         self._refreshing = False
         self.result = False
 
-        self.dialog = tk.Toplevel(parent)
+        self.dialog = create_centered_toplevel(parent)
         self.dialog.title('编辑分摊' if manage_all else '未完成字段分摊')
         self.dialog.geometry('960x680')
         self.dialog.minsize(820, 560)

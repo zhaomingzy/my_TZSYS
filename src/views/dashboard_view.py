@@ -10,6 +10,7 @@ from src.services.dashboard_service import (
     get_dashboard_data,
 )
 from src.views.dashboard_canvas import DashboardCanvas
+from src.views.dialog_positioning import create_centered_toplevel
 from src.views.dashboard_html import format_money
 from src.views.ledger_export import ExportColumn, export_rows_to_excel
 
@@ -84,7 +85,7 @@ class DashboardDetailDialog:
 
     def __init__(self, parent, title, rows):
         self.rows = list(rows)
-        self.window = tk.Toplevel(parent.winfo_toplevel())
+        self.window = create_centered_toplevel(parent.winfo_toplevel())
         self.window.title(f'{title} · 明细')
         self.window.geometry('1180x600')
         self.window.minsize(900, 420)

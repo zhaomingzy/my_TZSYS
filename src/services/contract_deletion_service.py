@@ -4,7 +4,6 @@ import os
 
 
 DEPENDENCY_SPECS = (
-    ('contract_non_cross', 'non_cross_id', '非跨期台账'),
     ('contract_cross_master', 'cross_master_id', '跨期主档'),
     ('contract_supplement', 'supplement_id', '补充合同'),
     ('contract_change', 'change_id', '变更签证'),
@@ -58,7 +57,6 @@ def get_contract_dependency_summary(database, contract_ids):
     contract_ids = _normalize_contract_ids(contract_ids)
     summary = {
         'contract_master': 0,
-        'contract_non_cross': 0,
         'contract_cross_master': 0,
         'contract_cross_allocation': 0,
         'contract_cross_allocation_mode': 0,
@@ -160,7 +158,6 @@ def cascade_delete_contracts(database, contract_ids):
                 tuple(cross_ids),
             )
         for table_name in (
-            'contract_non_cross',
             'contract_cross_master',
             'contract_supplement',
             'contract_change',

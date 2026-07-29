@@ -50,6 +50,10 @@ def main():
         from src.views.main_window import MainWindow
 
         root = tk.Tk()
+        # Keep the native window hidden until the application has finished
+        # building its UI, icons, and tray integration.  This avoids showing a
+        # small default Tk window before the maximized main window appears.
+        root.withdraw()
         root.resizable(True, True)
         # Keep the existing Tk root and startup flow while letting ttkbootstrap
         # provide modern widget elements and semantic dashboard styles.

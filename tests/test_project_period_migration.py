@@ -36,10 +36,6 @@ class ProjectPeriodMigrationTest(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_migrates_all_downstream_rows_renumbers_and_deletes_source(self):
-        self.db.execute_write(
-            '''INSERT INTO contract_non_cross (contract_id, project_period_id)
-               VALUES (?, ?)''', (self.contract_id, self.source_id)
-        )
         cases = (
             ('contract_supplement', 'supplement_id', 'supplement_no', 'QD-KC-A-BC-001'),
             ('contract_change', 'change_id', 'change_no', 'QD-KC-A-BG-001'),
@@ -52,12 +48,10 @@ class ProjectPeriodMigrationTest(unittest.TestCase):
                 (self.contract_id, self.source_id, number),
             )
         analysis = analyze_project_period_deletion(self.db, self.source_id)
-        self.assertEqual(len(analysis['migrations']), 5)
+        self.assertEqual(len(analysis['migrations']), 4)
         self.assertEqual(analysis['blockers'], [])
         migrate_and_delete_project_period(self.db, self.source_id)
         self.assertIsNone(self.db.get_project_period(self.source_id))
-        non_cross = self.db.execute_query('SELECT project_period_id FROM contract_non_cross')[0]
-        self.assertEqual(non_cross['project_period_id'], self.target_id)
         for table, _id, number_column, number in cases:
             row = self.db.execute_query(f'SELECT project_period_id, {number_column} FROM {table}')[0]
             self.assertEqual(row['project_period_id'], self.target_id)

@@ -11,11 +11,13 @@ from src.models.db_manager import DB_PATH, DatabaseManager
 
 
 EXPECTED_TABLES = {
+    'project',
     'project_period',
+    'number_registry',
     'contract_master',
-    'contract_non_cross',
     'contract_cross_master',
     'contract_cross_allocation',
+    'contract_cross_allocation_mode',
     'contract_supplement',
     'contract_change',
     'contract_settlement',

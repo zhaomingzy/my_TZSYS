@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.views.ui_theme import add_horizontal_scrollbar, autofit_treeview_columns
 
 
@@ -11,7 +12,7 @@ def format_money(value):
 
 class SearchResultWindow:
     def __init__(self, parent, keyword):
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title(f'搜索结果 - {keyword}')
         self.window.geometry('980x420')
         self.keyword = keyword

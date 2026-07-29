@@ -1,6 +1,8 @@
 import tkinter as tk
 from tkinter import ttk
 
+from src.views.dialog_positioning import create_centered_toplevel
+
 
 class ContractSimilarityReviewDialog:
     """Review high-similarity imports before any contract is written."""
@@ -9,7 +11,7 @@ class ContractSimilarityReviewDialog:
         self.entries = list(entries)
         self.decisions = {entry['key']: False for entry in self.entries}
         self.confirmed = False
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('疑似重复合同核对')
         self.window.geometry('1120x620')
         self.window.minsize(920, 500)

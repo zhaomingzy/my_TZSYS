@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.views.contract_selector import SearchableContractSelector
 from src.views.attachment_preview import AttachmentClickPreviewController
 from src.views.ledger_export import ExportColumn, LedgerToolController, confirm_batch_delete
@@ -697,7 +698,7 @@ class OverLimitConfirmationDialog:
     def __init__(self, parent, message, delay_seconds=5):
         self.confirmed = False
         self.remaining = delay_seconds
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('超额录入警告')
         self.window.transient(parent)
         self.window.grab_set()
@@ -750,7 +751,7 @@ class PaymentEntryDialog:
         self.file_id = None
         self.contract_options = get_contract_options(db)
 
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('修改产值付款' if payment_application_id else '新建产值付款')
         self.window.geometry('1280x720')
         self.window.minsize(1160, 660)

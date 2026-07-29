@@ -20,7 +20,14 @@ from src.services.credential_store import CredentialStoreError, delete_api_key, 
 from src.services.contract_numbering import COST_CATEGORIES, compose_number, renumber_system_contracts, system_contract_count, validate_number_settings
 from src.views.ui_theme import TickCheckbutton
 
-APP_VERSION = 'V1.3.4'
+APP_VERSION = 'V1.3.5'
+
+CLOSE_ACTION_LABELS = {
+    'ask': '每次询问',
+    'minimize': '总是最小化到托盘',
+    'exit': '总是退出程序',
+}
+CLOSE_ACTION_VALUES = {label: value for value, label in CLOSE_ACTION_LABELS.items()}
 
 
 SETTINGS_SEARCH_ENTRIES = (
@@ -40,6 +47,8 @@ SETTINGS_SEARCH_ENTRIES = (
      'label': '系统设置 · 数据与导出', 'keywords': '数据目录 附件 默认导出目录 备份 恢复', 'detail': '数据与导出'},
     {'kind': 'settings', 'category': '系统设置', 'target_id': 'data.backup',
      'label': '系统设置 · 备份与恢复', 'keywords': '备份 恢复 数据库 附件 覆盖', 'detail': '数据与导出'},
+    {'kind': 'settings', 'category': '系统设置', 'target_id': 'data.close_behavior',
+     'label': '系统设置 · 关闭窗口行为', 'keywords': '关闭 最小化 托盘 退出 记住 默认', 'detail': '数据与导出'},
     {'kind': 'settings', 'category': '系统设置', 'target_id': 'system',
      'label': '系统设置 · 系统信息与诊断', 'keywords': '系统信息 数据库完整性 诊断 配置 日志', 'detail': '系统信息'},
 )
@@ -168,8 +177,19 @@ class SettingsView:
         ttk.Label(runtime, text='默认导出目录:').grid(row=3, column=0, sticky=tk.E, padx=(0, 8), pady=3)
         ttk.Entry(runtime, textvariable=self.default_export_dir_var, width=56).grid(row=3, column=1, sticky='ew', pady=3)
         ttk.Button(runtime, text='选择目录', command=self.choose_export_dir).grid(row=3, column=2, padx=(8, 0))
+        self.window_close_action_var = tk.StringVar(
+            value=CLOSE_ACTION_LABELS[self.app_settings['window_close_action']]
+        )
+        ttk.Label(runtime, text='关闭窗口时:').grid(row=4, column=0, sticky=tk.E, padx=(0, 8), pady=3)
+        ttk.Combobox(
+            runtime,
+            textvariable=self.window_close_action_var,
+            values=tuple(CLOSE_ACTION_VALUES),
+            state='readonly',
+            width=22,
+        ).grid(row=4, column=1, sticky='w', pady=3)
         actions = ttk.Frame(runtime)
-        actions.grid(row=4, column=1, sticky='w', pady=(8, 0))
+        actions.grid(row=5, column=1, sticky='w', pady=(8, 0))
         ttk.Button(actions, text='备份数据与附件', command=self.on_backup).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(actions, text='恢复备份', command=self.on_restore).pack(side=tk.LEFT)
 
@@ -313,6 +333,7 @@ class SettingsView:
             'warn_low_confidence': self.warn_low_confidence_var.get(),
             'require_manual_ocr_review': self.manual_review_var.get(),
             'default_export_dir': self.default_export_dir_var.get(),
+            'window_close_action': CLOSE_ACTION_VALUES[self.window_close_action_var.get()],
             'compact_display': False,
             **number_settings,
         })
@@ -330,6 +351,7 @@ class SettingsView:
         self.warn_low_confidence_var.set(defaults['warn_low_confidence'])
         self.manual_review_var.set(defaults['require_manual_ocr_review'])
         self.default_export_dir_var.set(defaults['default_export_dir'])
+        self.window_close_action_var.set(CLOSE_ACTION_LABELS[defaults['window_close_action']])
         self.app_settings = defaults
         self.number_mode_var.set(defaults['contract_number_mode'])
         for key, var in self.number_flags.items(): var.set(defaults[f'contract_number_use_{key}'])

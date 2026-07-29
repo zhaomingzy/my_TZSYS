@@ -15,6 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 from src.models.attachment_manager import create_attachment_record, delete_attachment_record, list_attachments
 from src.models.contract_settlement_recognizer import recognize_settlement_file
 from src.models.db_manager import db
+from src.views.dialog_positioning import create_centered_toplevel
 from src.views.contract_master_view import AiReviewSettingsDialog, RecognitionProgressDialog, TextReportDialog
 from src.views.contract_selector import SearchableContractSelector
 from src.views.date_picker import DatePickerEntry
@@ -445,7 +446,7 @@ class SettlementEntryDialog:
             fieldbackground=[('readonly', '#EAF3FF'), ('focus', '#FFFFFF')],
         )
 
-        self.window = tk.Toplevel(parent)
+        self.window = create_centered_toplevel(parent)
         self.window.title('修改结算台账' if settlement_id else '新建结算台账')
         self.window.transient(parent.winfo_toplevel())
         self.window.grab_set()

@@ -118,28 +118,7 @@ CREATE INDEX IF NOT EXISTS idx_contract_master_period ON contract_master(project
 CREATE INDEX IF NOT EXISTS idx_contract_master_cross ON contract_master(is_cross_period);
 
 -- ============================================================
--- 3. 非跨期合同台账 (业务视图)
--- ============================================================
-CREATE TABLE IF NOT EXISTS contract_non_cross (
-    non_cross_id                      INTEGER PRIMARY KEY AUTOINCREMENT,
-    contract_id                       INTEGER NOT NULL UNIQUE,
-    project_period_id                 INTEGER NOT NULL,
-    calculated_settlement_amount      DECIMAL(18,2) DEFAULT 0,
-    calculated_output_amount          DECIMAL(18,2) DEFAULT 0,
-    calculated_confirmed_output_amount DECIMAL(18,2) DEFAULT 0,
-    calculated_paid_amount            DECIMAL(18,2) DEFAULT 0,
-    change_amount                     DECIMAL(18,2) DEFAULT 0,
-    supplement_amount                 DECIMAL(18,2) DEFAULT 0,
-    created_at                        DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at                        DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (contract_id) REFERENCES contract_master(contract_id),
-    FOREIGN KEY (project_period_id) REFERENCES project_period(project_period_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_non_cross_period ON contract_non_cross(project_period_id);
-
--- ============================================================
--- 4. 跨期合同主档
+-- 3. 跨期合同主档
 -- ============================================================
 CREATE TABLE IF NOT EXISTS contract_cross_master (
     cross_master_id         INTEGER PRIMARY KEY AUTOINCREMENT,
